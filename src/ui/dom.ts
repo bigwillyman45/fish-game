@@ -352,7 +352,8 @@ export class GameUI {
       prevSheet !== activeSheet || (activeSheet === 'shop' && this.lastArgs?.[3] !== shopTab);
     if (sheetChanged) {
       this.confirmReleaseUid = null;
-      this.drafts.clear();
+      // Note: nickname drafts are intentionally NOT cleared here. A blur auto-save may be in
+      // flight when a sheet closes; the draft is removed when it commits (or on Escape).
       this.confirmReset = false;
     }
     this.lastArgs = [save, hud, activeSheet, shopTab, selectedFish, lastResult];
@@ -569,18 +570,10 @@ export class GameUI {
         });
         const fish = selectedFish;
         const nickInput = pop.querySelector<HTMLInputElement>('.nick-input')!;
-        nickInput.value = this.drafts.get(fish.uid) ?? fish.nickname ?? '';
-        nickInput.addEventListener('input', () => this.drafts.set(fish.uid, nickInput.value));
-        const saveNick = () => {
-          this.drafts.delete(fish.uid);
-          this.confirmReleaseUid = null;
-          this.actions.onRenameFish(fish.uid, nickInput.value);
-          this.refresh();
-        };
-        nickInput.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') saveNick();
+        const commitNick = this.wireNickInput(nickInput, fish);
+        pop.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
+          if (commitNick()) this.refresh();
         });
-        pop.querySelector('[data-act="rename"]')?.addEventListener('click', saveNick);
         pop.querySelectorAll('[data-act="customize"]').forEach((el) =>
           el.addEventListener('click', () => {
             this.confirmReleaseUid = null;
@@ -638,6 +631,59 @@ export class GameUI {
   private isEditingText(): boolean {
     const el = document.activeElement;
     return el instanceof HTMLInputElement && this.root.contains(el);
+  }
+
+  /**
+   * Wires a fish nickname input. Typing is buffered in `drafts` so UI ticks never lose it;
+   * Enter or the Save button commits immediately, and blurring auto-commits after a short
+   * delay so a typed name is never lost by tapping elsewhere. Clicks on buttons run first
+   * and cancel or supersede the pending blur commit. Returns the commit function.
+   */
+  private wireNickInput(input: HTMLInputElement, fish: FishInstance): () => boolean {
+    const uid = fish.uid;
+    input.value = this.drafts.get(uid) ?? fish.nickname ?? '';
+    let blurTimer: number | null = null;
+    const clearTimer = () => {
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+    };
+    const commit = (): boolean => {
+      clearTimer();
+      const raw = input.value;
+      const next = raw.trim().slice(0, 16);
+      const prev = fish.nickname ?? '';
+      this.drafts.delete(uid);
+      if (next === prev) return false;
+      this.confirmReleaseUid = null;
+      this.actions.onRenameFish(uid, raw);
+      return true;
+    };
+    input.addEventListener('input', () => {
+      this.drafts.set(uid, input.value);
+      clearTimer();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (commit()) this.refresh();
+      } else if (e.key === 'Escape') {
+        clearTimer();
+        this.drafts.delete(uid);
+        input.value = fish.nickname ?? '';
+        input.blur();
+      }
+    });
+    input.addEventListener('blur', () => {
+      clearTimer();
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (!this.drafts.has(uid)) return;
+        if (commit()) this.refresh();
+      }, 110);
+    });
+    return commit;
   }
 
   private refresh(): void {
@@ -1680,6 +1726,20 @@ export class GameUI {
     preview.className = 'dress-preview';
     preview.innerHTML = `<img src="${fishThumb(fish, sp)}" alt="${name} preview" />`;
     body.appendChild(preview);
+
+    this.section(body, 'Nickname');
+    const nickRow = document.createElement('div');
+    nickRow.className = 'nick-row dress-nick-row';
+    nickRow.innerHTML = `
+      <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${escapeHtml(sp.name)}" data-nick-input="${escapeHtml(fish.uid)}">
+      <button type="button" class="btn btn-ghost" data-act="rename">Save</button>`;
+    body.appendChild(nickRow);
+    const dressNickInput = nickRow.querySelector<HTMLInputElement>('input')!;
+    const commitDressNick = this.wireNickInput(dressNickInput, fish);
+    nickRow.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
+      if (commitDressNick()) this.refresh();
+    });
+
     this.entry(body, `${morphDef(fish.morph).name} morph`, 'Dyes layer over the original colours.');
 
     const curDye = fish.dyeId ?? 'natural';
@@ -1876,14 +1936,9 @@ export class GameUI {
           label: card.querySelector<HTMLElement>('[data-hunger-label]')!
         });
         const input = card.querySelector('input')!;
-        input.value = this.drafts.get(f.uid) ?? f.nickname ?? '';
-        input.addEventListener('input', () => this.drafts.set(f.uid, input.value));
+        const commitNick = this.wireNickInput(input, f);
         card.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
-          const value = input.value;
-          this.drafts.delete(f.uid);
-          this.confirmReleaseUid = null;
-          this.actions.onRenameFish(f.uid, value);
-          this.refresh();
+          if (commitNick()) this.refresh();
         });
         card.querySelector('[data-act="customize"]')?.addEventListener('click', () => {
           this.confirmReleaseUid = null;

@@ -974,6 +974,7 @@ export class TideglassGame {
     if (name) fish.nickname = name;
     else delete fish.nickname;
     audio.playTap();
+    this.ui.showToast(name ? `Named ${name}!` : 'Nickname cleared');
     this.dirtySave = true;
     this.syncUI();
   }
