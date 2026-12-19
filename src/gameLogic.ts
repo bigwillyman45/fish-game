@@ -1,5 +1,5 @@
 import { ACHIEVEMENTS, type AchievementDef } from './data/achievements';
-import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES_MAP } from './data/catalog';
+import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES, SPECIES_MAP } from './data/catalog';
 import {
   DAILY_QUEST_MAP,
   DERBY_CASTS,
@@ -33,6 +33,11 @@ export interface SkillUpResult {
   blocked: boolean;
   /** Next rank to train, if any. */
   nextRankName: string | null;
+}
+
+/** Field Guide species discovered (named rares are tracked in discoveries but are not counted). */
+export function countDiscoveredSpecies(discoveries: SaveState['discoveries']): number {
+  return SPECIES.filter((s) => !!discoveries[s.id]).length;
 }
 
 export function getCatchRarity(speciesId: string): Rarity {

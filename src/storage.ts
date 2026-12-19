@@ -2,6 +2,7 @@ import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
   DECOR_ITEMS,
   DECOR_MAP,
+  HUNGRY_THRESHOLD,
   MAX_BAIT_STOCK,
   MAX_FOOD_STOCK,
   MAX_PLAYER_LEVEL,
@@ -165,7 +166,7 @@ export function calculateTankPearlRate(save: SaveState): number {
     const sp = SPECIES_MAP[fish.speciesId];
     if (sp) {
       // Hungry fish (<35) produce only 25% of their pearls!
-      const hungerMult = fish.hunger >= 35 ? 1 : 0.25;
+      const hungerMult = fish.hunger >= HUNGRY_THRESHOLD ? 1 : 0.25;
       base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult * getBondPearlMultiplier(fish);
     }
   }

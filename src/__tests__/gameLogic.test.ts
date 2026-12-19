@@ -9,6 +9,7 @@ import {
   canEnterDerby,
   claimDailyReward,
   claimDerbyReward,
+  countDiscoveredSpecies,
   dailyProgressDelta,
   enterDerbyState,
   getClamPearlValue,
@@ -64,6 +65,17 @@ describe('salvageJunk', () => {
   it('is a no-op for undefined', () => {
     const s = freshSave();
     expect(salvageJunk(s, undefined, 1)).toEqual({ pearls: 0, count: 0 });
+  });
+});
+
+describe('countDiscoveredSpecies', () => {
+  it('does not count named rares', () => {
+    const s = freshSave();
+    s.discoveries = {};
+    expect(countDiscoveredSpecies(s.discoveries)).toBe(0);
+    recordLandedCatches(s, makeResult({ catches: [catchOf('lagoon_tang'), catchOf('cloud_puffer'), catchOf('old_barnaby')] }), 1);
+    expect(Object.keys(s.discoveries)).toHaveLength(3);
+    expect(countDiscoveredSpecies(s.discoveries)).toBe(2);
   });
 });
 

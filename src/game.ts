@@ -45,6 +45,7 @@ import {
   canClaimDaily,
   claimDailyReward,
   claimDerbyReward,
+  countDiscoveredSpecies,
   enterDerbyState,
   getClamPearlValue,
   getDecorEffect,
@@ -494,7 +495,7 @@ export class TideglassGame {
       if (skill.gained > 0) {
         messages.push(`Angler Skill +${skill.gained}  (${skill.skill}/${skill.cap})`);
       }
-      if (skill.atCap && skill.nextRankName && (skill.gained > 0 || skill.blocked)) {
+      if (skill.atCap && skill.nextRankName && skill.gained > 0) {
         messages.push(`Skill cap reached (${skill.cap})! Train ${skill.nextRankName} at the Dock Trainer.`);
       }
 
@@ -551,7 +552,7 @@ export class TideglassGame {
     const zone = ZONE_MAP[zoneId];
     if (!zone || this.save.unlockedZones.includes(zoneId)) return;
     if (this.save.anglerSkill < zone.requiredSkill) return;
-    if (Object.keys(this.save.discoveries).length < zone.requiredSpecies) return;
+    if (countDiscoveredSpecies(this.save.discoveries) < zone.requiredSpecies) return;
     if (this.save.pearls < zone.unlockCost) return;
 
     this.save.pearls -= zone.unlockCost;
@@ -946,7 +947,7 @@ export class TideglassGame {
       tankCount: this.save.tankFish.length,
       tankCapacity: getTankCapacity(this.save.upgrades.capacity),
       hungryFishCount: this.save.tankFish.filter((f) => f.hunger < HUNGRY_THRESHOLD).length,
-      discoveredCount: Object.keys(this.save.discoveries).length,
+      discoveredCount: countDiscoveredSpecies(this.save.discoveries),
       totalSpecies: SPECIES.length,
       muted: this.save.muted,
       pearlRatePerMin: calculateTankPearlRate(this.save),

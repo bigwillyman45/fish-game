@@ -1105,7 +1105,7 @@ export class DiveScene {
       for (let i = this.hazards.length - 1; i >= 0; i--) {
         const hz = this.hazards[i];
         const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
-        if (d < (hz.radius + hookR - 2) * this.modifiers.hazardRadiusMult) {
+        if (d < hz.radius * this.modifiers.hazardRadiusMult + hookR - 2) {
           if (this.shieldCharges > 0) {
             this.shieldCharges -= 1;
             this.shieldBlocksUsed += 1;
