@@ -29,10 +29,13 @@ import {
   emptyLureInventory,
   ensureDerbyWeek,
   getDateKey,
+  SKILL_RANKS,
   getRankForSkill,
   getWeekKey
 } from './data/fishing';
+import { CRAFT_MAP } from './data/crafting';
 import { isAccessoryId, isDyeId } from './data/customization';
+import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
 import type { AccessoryId, DyeId } from './data/customization';
 import type {
   BobberId,
@@ -134,7 +137,11 @@ export function createDefaultSave(): SaveState {
     daily: createDailyState(),
     derby: createDerbyState(),
     ownedDyes: ['natural'],
-    ownedAccessories: ['none']
+    ownedAccessories: ['none'],
+    trophies: {},
+    leviathansDefeated: {},
+    crafted: [],
+    endlessBest: 0
   };
 }
 
@@ -299,6 +306,7 @@ function sanitizeDerby(v: unknown, now: number): DerbyState {
 
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
 export function seedSkillFromZones(zones: ZoneId[]): number {
+  if (zones.includes('cathedral')) return 300;
   if (zones.includes('trench')) return 226;
   if (zones.includes('shipwreck')) return 151;
   if (zones.includes('kelp')) return 76;
@@ -340,7 +348,7 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const hasSkill = typeof p.anglerSkill === 'number' && Number.isFinite(p.anglerSkill) && p.anglerSkill >= 1;
   const anglerSkill = hasSkill ? clampSkill(p.anglerSkill as number) : seedSkillFromZones(unlockedZones);
   const storedRank = typeof p.skillRank === 'number' && Number.isFinite(p.skillRank) ? Math.floor(p.skillRank) : 0;
-  const skillRank = Math.max(Math.max(0, Math.min(3, storedRank)), getRankForSkill(anglerSkill));
+  const skillRank = Math.max(Math.max(0, Math.min(SKILL_RANKS.length - 1, storedRank)), getRankForSkill(anglerSkill));
 
   // Lures
   const lureCounts = sanitizeCountMap(p.lures, (id) => !!LURE_MAP[id as LureId]);
@@ -394,6 +402,12 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const ownedAccessories = idList(p.ownedAccessories, isAccessoryId) as AccessoryId[];
   if (!ownedAccessories.includes('none')) ownedAccessories.unshift('none');
 
+  // Deeper Waters (Drop 1)
+  const trophies = sanitizeCountMap(p.trophies, (id) => !!LEVIATHAN_BY_TROPHY[id]);
+  const leviathansDefeated = sanitizeCountMap(p.leviathansDefeated, (id) => !!LEVIATHAN_MAP[id]);
+  const crafted = idList(p.crafted, (id) => !!CRAFT_MAP[id]);
+  const endlessBest = int(p.endlessBest, 0, 0);
+
   const pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
 
   return {
@@ -434,7 +448,11 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     daily: sanitizeDaily(p.daily, now),
     derby: sanitizeDerby(p.derby, now),
     ownedDyes,
-    ownedAccessories
+    ownedAccessories,
+    trophies,
+    leviathansDefeated,
+    crafted,
+    endlessBest
   };
 }
 

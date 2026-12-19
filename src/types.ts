@@ -1,6 +1,6 @@
 import type { AccessoryId, DyeId } from './data/customization';
 
-export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench';
+export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'mythic';
 
@@ -70,7 +70,7 @@ export interface ZoneDef {
   wallColor: string;
   wallHighlight: string;
   lightColor: string;
-  hazardType: 'jelly' | 'urchin' | 'jelly_shark' | 'deep_mix';
+  hazardType: 'jelly' | 'urchin' | 'jelly_shark' | 'deep_mix' | 'eel';
   hazardDensity: number;
   pearlMultiplier: number;
   badgeColor: string;
@@ -205,8 +205,8 @@ export interface SaveState {
   lastSavedAt: number;
 
   // --- Angler progression (save version 4+) ---
-  anglerSkill: number; // 1..300
-  skillRank: number; // 0 Apprentice, 1 Journeyman, 2 Expert, 3 Artisan
+  anglerSkill: number; // 1..375
+  skillRank: number; // 0 Apprentice .. 4 Master
   lures: Record<LureId, number>;
   selectedLure: LureId | null;
   ownedBobbers: BobberId[];
@@ -222,6 +222,12 @@ export interface SaveState {
   // --- Fish care & customization (Drop 0) ---
   ownedDyes: DyeId[];
   ownedAccessories: AccessoryId[];
+
+  // --- Deeper Waters (Drop 1) ---
+  trophies: Record<string, number>;
+  leviathansDefeated: Record<string, number>;
+  crafted: string[];
+  endlessBest: number;
 }
 
 export interface DiveCatchItem {
@@ -253,6 +259,10 @@ export interface DiveResult {
   junkCatches?: string[];
   /** True when the line snapped while a mythic fish was attached. */
   snappedWithMythic?: boolean;
+  /** Id of the leviathan landed this dive (only set when the dive finished un-snapped). */
+  bossId?: string;
+  endless?: boolean;
+  endlessScore?: number;
 }
 
 export type GameMode = 'aquarium' | 'dive';
@@ -309,6 +319,12 @@ export interface DiveModifiers {
   hazardRadiusMult: number;
   shieldBonus: number;
   junkPearlMult: number;
+  /** Multiplier on the Quick Tug cooldown (Tackle Bench). */
+  tugCooldownMult: number;
+  /** Extra pearl pools spawned per dive (Tackle Bench). */
+  poolBonus: number;
+  /** Endless Deep Dive: fixed 420m line, thickening hazards, no leviathan. */
+  endless?: boolean;
 }
 
 export type DecorTapEffect = 'pearl' | 'bloom' | 'bubbles' | 'sparkle';
@@ -370,4 +386,10 @@ export interface HudSnapshot {
   titleName: string | null;
   dailyClaimable: boolean;
   derbyActive: boolean;
+  // Leviathan encounter
+  bossName: string | null;
+  bossStrikes: number;
+  bossRounds: number;
+  /** Seconds left on the current leviathan telegraph (0 when none). */
+  bossTelegraphSec: number;
 }

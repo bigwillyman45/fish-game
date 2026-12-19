@@ -1,5 +1,7 @@
 import { audio } from './audio';
 import type { AccessoryId, DyeId } from './data/customization';
+import { CRAFT_MAP } from './data/crafting';
+import { LEVIATHAN_MAP } from './data/leviathans';
 import { getEquippedTitleName, isTitleUnlocked } from './data/achievements';
 import {
   DECOR_MAP,
@@ -47,8 +49,12 @@ import {
   applySkillUps,
   canClaimDaily,
   claimDailyReward,
+  applyEndlessResult,
+  applyLandedBoss,
+  canStartEndless,
   claimDerbyReward,
   countDiscoveredSpecies,
+  craftTackle,
   enterDerbyState,
   findFishByUid,
   getClamPearlValue,
@@ -116,6 +122,8 @@ export class TideglassGame {
   private decorCooldowns = new Map<string, number>();
   private diveMods: DiveModifiers | null = null;
   private nextToastAt = 0;
+  /** Debug only: the next normal cast always summons its zone's leviathan. */
+  private forceBossNextCast = false;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, wipeEl: HTMLElement | null) {
     this.canvas = canvas;
@@ -206,6 +214,8 @@ export class TideglassGame {
       onCustomizeFish: (uid) => this.customizeFish(uid),
       onSetFishDye: (uid, id) => this.setFishDye(uid, id),
       onSetFishAccessory: (uid, id) => this.setFishAccessory(uid, id),
+      onCraft: (id) => this.craft(id),
+      onStartEndless: () => this.startEndless(),
       onBuyDye: (id) => this.buyDye(id),
       onBuyAccessory: (id) => this.buyAccessory(id),
       onOpenSheet: (sheet) => {
@@ -443,18 +453,31 @@ export class TideglassGame {
       this.ui.showToast(`Need Angler Skill ${zone.requiredSkill} to fish ${zone.name}`);
       return;
     }
+    this.beginCast(zoneId, false);
+  }
+
+  private startEndless(): void {
+    if (!canStartEndless(this.save)) {
+      this.ui.showToast('Endless Deep Dive needs Expert rank');
+      return;
+    }
+    this.beginCast('trench', true);
+  }
+
+  /** Shared cast flow: 1 bait + 1 stamina + the selected lure, then the dive wipe. */
+  private beginCast(zoneId: ZoneId, endless: boolean): void {
     if (this.save.bait <= 0) {
       audio.playEmpty();
-      this.ui.showToast('Out of bait — Forage or buy worms in the Shop');
+      this.ui.showToast('Out of bait - Forage or buy worms in the Shop');
       return;
     }
     if (this.save.stamina <= 0) {
       audio.playEmpty();
-      this.ui.showToast('Out of stamina — rest a moment or drink a tonic');
+      this.ui.showToast('Out of stamina - rest a moment or drink a tonic');
       return;
     }
     audio.unlock();
-    const mods = buildDiveModifiers(this.save);
+    const mods: DiveModifiers = { ...buildDiveModifiers(this.save), endless };
     this.diveMods = mods;
     const lure = getEquippedLureDef(this.save);
     if (lure) {
@@ -466,6 +489,8 @@ export class TideglassGame {
     this.save.bait -= 1;
     this.save.stamina -= 1;
     if (wasFull) this.save.lastStaminaRegenAt = Date.now();
+    const forceBoss = !endless && this.forceBossNextCast;
+    this.forceBossNextCast = false;
     this.dirtySave = true;
     this.activeSheet = null;
     this.selectedFish = null;
@@ -473,13 +498,33 @@ export class TideglassGame {
     this.transitionWithWipe(() => {
       this.mode = 'dive';
       this.dive.resize(this.width, this.height);
-      this.dive.start(zoneId, this.save, mods);
+      this.dive.start(zoneId, this.save, mods, { forceBoss });
       this.syncUI();
     });
   }
 
+  private craft(recipeId: string): void {
+    audio.unlock();
+    const name = craftTackle(this.save, recipeId);
+    if (!name) {
+      audio.playEmpty();
+      const r = CRAFT_MAP[recipeId];
+      this.ui.showToast(r ? 'Missing the trophy or pearls for that recipe' : 'Unknown recipe');
+      return;
+    }
+    audio.playPurchase();
+    this.ui.showToast(`Crafted ${name}!`);
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
   private handleDiveFinished(result: DiveResult): void {
     let addedCount = 0;
+
+    // A landed leviathan grants its bonus XP together with the dive XP.
+    const bossDef = !result.snapped && result.bossId ? LEVIATHAN_MAP[result.bossId] : undefined;
+    if (bossDef) result.xpGained += bossDef.rewardXp;
 
     const xp = grantPlayerXp(this.save, result.xpGained);
     result.leveledUpFrom = xp.leveledUpFrom ?? undefined;
@@ -501,6 +546,10 @@ export class TideglassGame {
       this.save.totalPearlsEarned += totalPearls;
       this.save.divesCompleted += 1;
       recordLandedCatches(this.save, result, now);
+
+      if (bossDef && applyLandedBoss(this.save, bossDef.id)) {
+        messages.push(`Leviathan landed! Trophy: ${bossDef.trophyName}`);
+      }
 
       const skill = applySkillUps(
         this.save,
@@ -528,6 +577,11 @@ export class TideglassGame {
     } else {
       this.save.divesLost += 1;
       if (result.snappedWithMythic) this.save.stats.snapsWithMythic += 1;
+    }
+
+    if (result.endless) {
+      const endless = applyEndlessResult(this.save, result);
+      if (endless.newRecord) messages.push(`New Endless record: ${endless.score}!`);
     }
 
     if (updateDailyProgress(this.save, result)) messages.push('Dock Daily complete! Claim it in the Angler tab.');
@@ -978,6 +1032,10 @@ export class TideglassGame {
       this.save.stamina = getMaxStamina(this.save.upgrades.stamina);
       return 'All zones unlocked, gear maxed';
     });
+    add('Force Leviathan Next Cast', () => {
+      this.forceBossNextCast = true;
+      return 'The next normal cast summons its leviathan';
+    });
     add('Complete Daily + Reset Derby', () => {
       this.save.daily.progress = getDailyQuest(this.save.daily).target;
       this.save.derby = createDerbyState(getWeekKey(), this.save.derby.bestScore);
@@ -1042,7 +1100,11 @@ export class TideglassGame {
       steadyCooldown: diveStats.steadyCooldown,
       steadyMaxCooldown: diveStats.steadyMaxCooldown,
       steadyActiveSec: diveStats.steadyActiveSec,
-      steadyUnlocked: diveStats.steadyUnlocked
+      steadyUnlocked: diveStats.steadyUnlocked,
+      bossName: diveStats.bossName,
+      bossStrikes: diveStats.bossStrikes,
+      bossRounds: diveStats.bossRounds,
+      bossTelegraphSec: diveStats.bossTelegraphSec
     };
   }
 

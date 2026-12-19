@@ -31,6 +31,9 @@ import {
 } from '../data/fishing';
 import { ACCESSORY_LIST, DYE_LIST, getAccessoryDef, getDyeDef } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
+import { CRAFT_RECIPES, getCraftCheck } from '../data/crafting';
+import { LEVIATHANS, LEVIATHAN_MAP, getTrophyName } from '../data/leviathans';
+import { ENDLESS_LINE_METERS, ENDLESS_REQUIRED_RANK } from '../gameLogic';
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
@@ -67,6 +70,8 @@ export interface UIActions {
   onSetFishAccessory: (uid: string, id: AccessoryId) => void;
   onBuyDye: (id: DyeId) => void;
   onBuyAccessory: (id: AccessoryId) => void;
+  onCraft: (recipeId: string) => void;
+  onStartEndless: () => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onSetShopTab: (tab: ShopTab) => void;
   onStartDive: (zoneId: ZoneId) => void;
@@ -151,6 +156,10 @@ export class GameUI {
   private tugSubEl: HTMLElement | null = null;
   private steadyBtnEl: HTMLButtonElement | null = null;
   private steadySubEl: HTMLElement | null = null;
+  private bossBarEl: HTMLElement | null = null;
+  private bossNameEl: HTMLElement | null = null;
+  private bossStatusEl: HTMLElement | null = null;
+  private bossTelegraphFillEl: HTMLElement | null = null;
 
   constructor(root: HTMLElement, actions: UIActions) {
     this.root = root;
@@ -209,8 +218,25 @@ export class GameUI {
 
     const inPlay = hud.divePhase === 'descending' || hud.divePhase === 'reeling';
 
+    if (this.bossBarEl && this.bossNameEl && this.bossStatusEl && this.bossTelegraphFillEl) {
+      const show = !!hud.bossName;
+      this.bossBarEl.hidden = !show;
+      if (show) {
+        this.bossNameEl.textContent = hud.bossName ?? '';
+        const parrying = hud.bossTelegraphSec > 0;
+        this.bossBarEl.classList.toggle('telegraph', parrying);
+        this.bossStatusEl.textContent = `Round ${Math.min(3, hud.bossRounds + (parrying ? 1 : 0) || 1)}/3 · Strikes ${hud.bossStrikes}/2 needed`;
+        this.bossTelegraphFillEl.style.width = `${Math.round(Math.min(1, hud.bossTelegraphSec / 1.5) * 100)}%`;
+      }
+    }
+
     if (this.tugBtnEl && this.tugSubEl) {
-      if (!hud.tugUnlocked) {
+      if (hud.bossTelegraphSec > 0 && hud.divePhase === 'reeling') {
+        // The leviathan parry always works, even if Tug is locked or cooling down.
+        this.tugBtnEl.disabled = false;
+        this.tugBtnEl.className = 'ability-btn ready tug-ready boss-parry';
+        this.tugSubEl.textContent = 'PARRY!';
+      } else if (!hud.tugUnlocked) {
         this.tugBtnEl.disabled = true;
         this.tugBtnEl.className = 'ability-btn locked';
         this.tugSubEl.textContent = `LV ${TUG_ABILITY?.unlockLevel ?? 5}`;
@@ -289,6 +315,10 @@ export class GameUI {
     this.tugSubEl = null;
     this.steadyBtnEl = null;
     this.steadySubEl = null;
+    this.bossBarEl = null;
+    this.bossNameEl = null;
+    this.bossStatusEl = null;
+    this.bossTelegraphFillEl = null;
   }
 
   render(
@@ -332,6 +362,7 @@ export class GameUI {
       derby: save.derby,
       skill: [save.anglerSkill, save.skillRank, hud.titleName],
       gear: [save.lures, save.selectedLure, save.ownedBobbers, save.equippedBobber],
+      d1: [save.trophies, save.crafted, save.endlessBest, save.leviathansDefeated],
       guide: activeSheet === 'guide' ? [save.achievements, save.equippedTitle, save.namedRares, save.junkCaught] : undefined,
       sh: activeSheet,
       tab: shopTab,
@@ -362,7 +393,7 @@ export class GameUI {
         : undefined,
 
       lr: lastResult
-        ? `${lastResult.zoneId}:${lastResult.catches.length}:${lastResult.snapped}:${lastResult.xpGained}:${lastResult.leveledUpTo ?? 0}:${lastResult.shieldBlocksUsed}`
+        ? `${lastResult.zoneId}:${lastResult.catches.length}:${lastResult.snapped}:${lastResult.xpGained}:${lastResult.leveledUpTo ?? 0}:${lastResult.shieldBlocksUsed}:${lastResult.bossId ?? ''}:${lastResult.endlessScore ?? ''}`
         : '',
     });
 
@@ -701,6 +732,11 @@ export class GameUI {
             }
           </div>
         </div>
+        <div class="boss-bar" id="boss-bar" hidden>
+          <div class="boss-name" id="boss-name"></div>
+          <div class="boss-status" id="boss-status"></div>
+          <div class="boss-telegraph"><span id="boss-telegraph-fill"></span></div>
+        </div>
         ${showHint ? `<div class="dive-hint">Drag left/right · Dodge hazards · Hook fish on the way up!</div>` : ''}
       </div>
     `;
@@ -735,6 +771,10 @@ export class GameUI {
     this.reelBtnEl = top.querySelector('#btn-reel');
     this.tugBtnEl = abilityBar.querySelector('#btn-tug');
     this.tugSubEl = abilityBar.querySelector('#tug-sub');
+    this.bossBarEl = top.querySelector('#boss-bar');
+    this.bossNameEl = top.querySelector('#boss-name');
+    this.bossStatusEl = top.querySelector('#boss-status');
+    this.bossTelegraphFillEl = top.querySelector('#boss-telegraph-fill');
     this.steadyBtnEl = abilityBar.querySelector('#btn-steady');
     this.steadySubEl = abilityBar.querySelector('#steady-sub');
 
@@ -888,6 +928,41 @@ export class GameUI {
       body.appendChild(card);
     }
 
+    // Endless Deep Dive
+    const endlessOpen = save.skillRank >= ENDLESS_REQUIRED_RANK;
+    const endlessCard = document.createElement('div');
+    endlessCard.className = `zone-card endless-card${endlessOpen ? '' : ' zone-locked'}`;
+    endlessCard.innerHTML = `
+      <div class="card-col">
+        <div class="card-title"><span>Endless Deep Dive</span>${endlessOpen ? '' : '<span class="badge lock-badge">Expert</span>'}</div>
+        <div class="card-desc" style="color:rgba(240,253,255,0.86)">${ENDLESS_LINE_METERS}m of open water, thickening hazards, score = depth + kept loot. One cast.</div>
+        <div class="zone-meta"><span>Best score ${save.endlessBest}</span></div>
+      </div>
+      <div id="endless-cta"></div>
+    `;
+    const eCta = endlessCard.querySelector('#endless-cta') as HTMLElement;
+    const eBtn = document.createElement('button');
+    eBtn.type = 'button';
+    if (!endlessOpen) {
+      eBtn.className = 'btn btn-ghost';
+      eBtn.disabled = true;
+      eBtn.textContent = 'Expert rank req';
+    } else if (noBait) {
+      eBtn.className = 'btn btn-ghost';
+      eBtn.disabled = true;
+      eBtn.textContent = 'Need Bait';
+    } else if (noStamina) {
+      eBtn.className = 'btn btn-ghost';
+      eBtn.disabled = true;
+      eBtn.textContent = 'Resting...';
+    } else {
+      eBtn.className = 'btn btn-gold';
+      eBtn.textContent = 'Dive Endless';
+      eBtn.addEventListener('click', () => this.actions.onStartEndless());
+    }
+    eCta.appendChild(eBtn);
+    body.appendChild(endlessCard);
+
     panel.appendChild(body);
   }
 
@@ -915,7 +990,29 @@ export class GameUI {
     return banner;
   }
 
-  private makeCastAgainButton(save: SaveState, zoneId: ZoneId, primaryClass: string): HTMLButtonElement {
+  private buildHaulExtras(save: SaveState, result: DiveResult): HTMLElement | null {
+    const lines: string[] = [];
+    const boss = result.bossId ? LEVIATHAN_MAP[result.bossId] : undefined;
+    if (boss && !result.snapped) {
+      lines.push(
+        `<div class="boss-landed">Leviathan landed! ${escapeHtml(boss.name)}<br>Trophy: ${escapeHtml(boss.trophyName)} · +${boss.rewardPearls} pearls · +${boss.rewardXp} XP</div>`
+      );
+    }
+    if (result.endless) {
+      lines.push(
+        `<div class="endless-score">Endless score <strong>${result.endlessScore ?? 0}</strong> · Best ${save.endlessBest}${
+          result.endlessScore !== undefined && result.endlessScore >= save.endlessBest && save.endlessBest > 0 ? ' · New record!' : ''
+        }</div>`
+      );
+    }
+    if (lines.length === 0) return null;
+    const el = document.createElement('div');
+    el.className = 'haul-extras';
+    el.innerHTML = lines.join('');
+    return el;
+  }
+
+  private makeCastAgainButton(save: SaveState, zoneId: ZoneId, primaryClass: string, endless = false): HTMLButtonElement {
     const btn = document.createElement('button');
     if (save.bait <= 0) {
       btn.className = 'btn btn-ghost';
@@ -927,8 +1024,8 @@ export class GameUI {
       btn.textContent = 'Resting...';
     } else {
       btn.className = `btn ${primaryClass}`;
-      btn.textContent = 'Cast Again';
-      btn.addEventListener('click', () => this.actions.onStartDive(zoneId));
+      btn.textContent = endless ? 'Dive Endless Again' : 'Cast Again';
+      btn.addEventListener('click', () => (endless ? this.actions.onStartEndless() : this.actions.onStartDive(zoneId)));
     }
     return btn;
   }
@@ -962,6 +1059,8 @@ export class GameUI {
         </div>
       `;
       body.appendChild(banner);
+      const snapExtras = this.buildHaulExtras(save, result);
+      if (snapExtras) body.appendChild(snapExtras);
 
       const actions = document.createElement('div');
       actions.className = 'haul-actions';
@@ -970,7 +1069,7 @@ export class GameUI {
       tankBtn.textContent = 'Back to Tank';
       tankBtn.addEventListener('click', () => this.actions.onOpenSheet(null));
       actions.appendChild(tankBtn);
-      actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-gold'));
+      actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-gold', result.endless === true));
       body.appendChild(actions);
 
       panel.appendChild(body);
@@ -1012,6 +1111,8 @@ export class GameUI {
       </div>
     `;
     body.appendChild(stats);
+    const extras = this.buildHaulExtras(save, result);
+    if (extras) body.appendChild(extras);
 
     if (result.catches.length === 0) {
       const empty = document.createElement('div');
@@ -1045,7 +1146,7 @@ export class GameUI {
     tankBtn.textContent = 'View Tank';
     tankBtn.addEventListener('click', () => this.actions.onOpenSheet(null));
     actions.appendChild(tankBtn);
-    actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-primary'));
+    actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-primary', result.endless === true));
     body.appendChild(actions);
 
     panel.appendChild(body);
@@ -1110,6 +1211,31 @@ export class GameUI {
       <div class="rank-note">${status}</div>`);
     if (!derby.active && !derby.castsUsed) this.action(race, 'Enter', () => this.actions.onEnterDerby());
     if (!derby.active && tier && !derby.rewarded) this.action(race, 'Claim', () => this.actions.onClaimDerby());
+
+    this.section(body, 'Leviathan Trophies');
+    const owned = LEVIATHANS.filter((l) => (save.trophies[l.trophyId] ?? 0) > 0);
+    this.entry(
+      body,
+      `Trophies · ${owned.length}/${LEVIATHANS.length} held`,
+      LEVIATHANS.map((l) => `${escapeHtml(l.trophyName)} ×${save.trophies[l.trophyId] ?? 0}`).join('<br>') +
+        `<div class="rank-note">Endless Deep Dive best: ${save.endlessBest}</div>`
+    );
+
+    this.section(body, 'Tackle Bench');
+    for (const rec of CRAFT_RECIPES) {
+      const crafted = save.crafted.includes(rec.id);
+      const check = getCraftCheck(save, rec.id);
+      const have = save.trophies[rec.trophyId] ?? 0;
+      const card = this.entry(
+        body,
+        `${escapeHtml(rec.name)}${crafted ? ' · Crafted' : ''}`,
+        `${escapeHtml(rec.description)}<br>Needs: ${escapeHtml(getTrophyName(rec.trophyId))} (owned ${have}) + ${rec.pearls} pearls`,
+        !crafted && check.reason === 'no_trophy'
+      );
+      card.classList.toggle('selected-gear', crafted);
+      const label = crafted ? 'Crafted' : check.reason === 'no_trophy' ? 'Need trophy' : `Craft · ${rec.pearls} pearls`;
+      this.action(card, label, () => this.actions.onCraft(rec.id), !check.ok);
+    }
 
     this.section(body, 'Lures');
     for (const lure of LURE_LIST) {
@@ -1215,6 +1341,22 @@ export class GameUI {
         grid.appendChild(card);
       }
       body.appendChild(grid);
+    }
+
+    this.section(body, 'Leviathans');
+    for (const l of LEVIATHANS) {
+      const zone = ZONE_MAP[l.zone];
+      const n = save.leviathansDefeated[l.id] ?? 0;
+      this.entry(
+        body,
+        `${escapeHtml(l.name)} · ${n > 0 ? `Landed ×${n}` : 'Not yet landed'}`,
+        `${escapeHtml(zone.name)} · Trophy: ${escapeHtml(l.trophyName)}<br>${
+          n > 0
+            ? escapeHtml(l.trophyDescription)
+            : `Hint: it sometimes lurks in ${escapeHtml(zone.name)}. Dive past 65% of your line, then Tug during its lunges.`
+        }`,
+        n === 0
+      );
     }
 
     this.fillTideLog(body, save);

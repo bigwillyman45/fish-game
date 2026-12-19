@@ -31,13 +31,14 @@ import { catchOf, freshSave, makeResult } from './helpers';
 
 describe('skill ranks', () => {
   it('exposes the ladder caps', () => {
-    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300]);
+    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300, 375]);
     expect(getSkillCap(0)).toBe(75);
-    expect(getSkillCap(99)).toBe(300);
+    expect(getSkillCap(99)).toBe(375);
     expect(getRankForSkill(1)).toBe(0);
     expect(getRankForSkill(75)).toBe(0);
     expect(getRankForSkill(76)).toBe(1);
     expect(getRankForSkill(226)).toBe(3);
+    expect(getRankForSkill(301)).toBe(4);
   });
 
   it('matches zone skill floors with the catalog', () => {
@@ -64,8 +65,15 @@ describe('getTrainSkillState', () => {
     expect(getTrainSkillState({ ...base, level: 7 }).reason).toBe('Lv 8 req');
     expect(getTrainSkillState({ ...base, pearls: 119 }).reason).toBe('Need 120 pearls');
   });
-  it('has nothing to train at Artisan', () => {
-    const s = getTrainSkillState({ anglerSkill: 300, skillRank: 3, level: 60, pearls: 9999 });
+  it('Artisan can train Master at level 45 with 1800 pearls', () => {
+    const s = getTrainSkillState({ anglerSkill: 300, skillRank: 3, level: 45, pearls: 1800 });
+    expect(s.next?.name).toBe('Master');
+    expect(s.canTrain).toBe(true);
+    expect(getTrainSkillState({ anglerSkill: 300, skillRank: 3, level: 44, pearls: 1800 }).reason).toBe('Lv 45 req');
+    expect(getTrainSkillState({ anglerSkill: 299, skillRank: 3, level: 60, pearls: 9999 }).canTrain).toBe(false);
+  });
+  it('has nothing to train at Master', () => {
+    const s = getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 60, pearls: 9999 });
     expect(s.next).toBeNull();
     expect(s.canTrain).toBe(false);
   });

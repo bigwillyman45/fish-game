@@ -156,7 +156,7 @@ export const GEAR_TIER_META: Record<GearTier, { label: string; color: string; bg
  * Gut-wrenching Level 1 -> heroic Level 60 line depth curve!
  * Start at a pathetic 14m frayed twine â€” can barely scratch the Shallow Reef!
  */
-export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280];
+export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280, 360, 450];
 
 export const ABILITIES: AbilityUnlock[] = [
   {
@@ -288,6 +288,28 @@ export const ZONES: ZoneDef[] = [
     hazardDensity: 0.88,
     pearlMultiplier: 5.2,
     badgeColor: '#da8cff'
+  },
+  {
+    id: 'cathedral',
+    name: 'Coral Cathedral',
+    subtitle: 'Singing coral halls patrolled by electric eels',
+    depthLabel: '0m - 360m',
+    minLineDepth: 210,
+    requiredSkill: 300,
+    startDepthMeters: 0,
+    maxDepthMeters: 360,
+    unlockCost: 2600,
+    requiredSpecies: 14,
+    topColor: '#6a3fb8',
+    midColor: '#41298c',
+    deepColor: '#1d1550',
+    wallColor: '#2a1b5e',
+    wallHighlight: '#7a5bd6',
+    lightColor: 'rgba(255, 205, 245, 0.16)',
+    hazardType: 'eel',
+    hazardDensity: 0.92,
+    pearlMultiplier: 6.5,
+    badgeColor: '#ff8fd0'
   }
 ];
 
@@ -754,6 +776,144 @@ export const SPECIES: FishSpecies[] = [
     xpValue: 520,
     fleeStrength: 0.94,
     note: 'Legendary deep-sea dancer painted in living northern lights.'
+  },
+
+  // === CORAL CATHEDRAL (0m - 360m) ===
+  {
+    id: 'chorus_tang',
+    name: 'Chorus Tang',
+    zone: 'cathedral',
+    rarity: 'common',
+    shape: 'sleek',
+    pattern: 'chevron',
+    bodyColor: '#8a5be0',
+    bellyColor: '#f0d6ff',
+    finColor: '#ff9ad8',
+    patternColor: '#3d2380',
+    eyeColor: '#150b30',
+    baseSize: 17,
+    speed: 1.5,
+    depthPref: [0.15, 0.6],
+    diveDepthMin: 0.05,
+    pearlRate: 24,
+    sellValue: 96,
+    xpValue: 150,
+    fleeStrength: 0.4,
+    note: 'Sings a thin silver note when the cathedral light hits its flanks.'
+  },
+  {
+    id: 'hymn_damsel',
+    name: 'Hymn Damsel',
+    zone: 'cathedral',
+    rarity: 'common',
+    shape: 'round',
+    pattern: 'spots',
+    bodyColor: '#ff8fb8',
+    bellyColor: '#ffe6f0',
+    finColor: '#c58cff',
+    patternColor: '#fff3fa',
+    eyeColor: '#1c0e2a',
+    baseSize: 18,
+    speed: 1.18,
+    depthPref: [0.25, 0.75],
+    diveDepthMin: 0.14,
+    pearlRate: 28,
+    sellValue: 112,
+    xpValue: 175,
+    fleeStrength: 0.38,
+    note: 'Hums along the coral pipes and follows every echo.'
+  },
+  {
+    id: 'rosette_seahorse',
+    name: 'Rosette Seahorse',
+    zone: 'cathedral',
+    rarity: 'uncommon',
+    shape: 'seahorse',
+    pattern: 'scales',
+    bodyColor: '#d86bff',
+    bellyColor: '#ffd9f6',
+    finColor: '#7fe8ff',
+    patternColor: '#7a2db0',
+    eyeColor: '#1b0b2b',
+    glowColor: '#eaa0ff',
+    baseSize: 20,
+    speed: 1.0,
+    depthPref: [0.3, 0.8],
+    diveDepthMin: 0.28,
+    pearlRate: 44,
+    sellValue: 190,
+    xpValue: 300,
+    fleeStrength: 0.55,
+    note: 'Wears a ring of petal-like scales that open at the first chord.'
+  },
+  {
+    id: 'bell_ray',
+    name: 'Bell Ray',
+    zone: 'cathedral',
+    rarity: 'uncommon',
+    shape: 'ray',
+    pattern: 'spots',
+    bodyColor: '#5e6be0',
+    bellyColor: '#d8dcff',
+    finColor: '#9ef0ff',
+    patternColor: '#ffe58a',
+    eyeColor: '#0f1230',
+    glowColor: '#9eb0ff',
+    baseSize: 23,
+    speed: 1.28,
+    depthPref: [0.4, 0.85],
+    diveDepthMin: 0.4,
+    pearlRate: 52,
+    sellValue: 220,
+    xpValue: 340,
+    fleeStrength: 0.58,
+    note: 'Glides in slow circles; its wing tips chime softly in the current.'
+  },
+  {
+    id: 'organ_angel',
+    name: 'Organ Angel',
+    zone: 'cathedral',
+    rarity: 'rare',
+    shape: 'angel',
+    pattern: 'biolum',
+    bodyColor: '#3a2a8c',
+    bellyColor: '#7ff0ff',
+    finColor: '#ff6ad0',
+    patternColor: '#fff08a',
+    eyeColor: '#0c0826',
+    glowColor: '#8ff4ff',
+    baseSize: 24,
+    speed: 1.5,
+    depthPref: [0.25, 0.7],
+    diveDepthMin: 0.52,
+    pearlRate: 86,
+    sellValue: 420,
+    xpValue: 640,
+    fleeStrength: 0.8,
+    note: 'Its long fins ripple like the pipes of a drowned cathedral organ.'
+  },
+  {
+    id: 'seraph_betta',
+    name: 'Seraph Ribbon',
+    zone: 'cathedral',
+    rarity: 'mythic',
+    shape: 'betta',
+    pattern: 'ombre',
+    bodyColor: '#ff6fb5',
+    bellyColor: '#fff0a8',
+    finColor: '#80f4ff',
+    patternColor: '#b78cff',
+    eyeColor: '#1a0a30',
+    glowColor: '#ffc2f0',
+    baseSize: 27,
+    speed: 1.6,
+    depthPref: [0.15, 0.55],
+    diveDepthMin: 0.62,
+    pearlRate: 140,
+    sellValue: 780,
+    xpValue: 1000,
+    fleeStrength: 0.95,
+    note: 'A six-finned choir leader that only sings in the deepest hall.'
   }
 ];
 
@@ -1033,8 +1193,8 @@ export const UPGRADES: UpgradeDef[] = [
     maxLevel: LINE_DEPTH_TABLE.length - 1,
     baseCost: 30,
     costGrowth: 1.72,
-    tierNames: ['Frayed Twine', 'Cotton Line', 'Braided Hemp', 'Nylon Spool', 'Fluorocarbon', 'Steel Braid', 'Kevlar Cable', 'Titan Core', 'Abyssal Wire', 'Mythril Spool'],
-    requiredPlayerLevel: (next) => [1, 2, 5, 9, 14, 20, 27, 35, 44][Math.min(8, Math.max(0, next - 1))],
+    tierNames: ['Frayed Twine', 'Cotton Line', 'Braided Hemp', 'Nylon Spool', 'Fluorocarbon', 'Steel Braid', 'Kevlar Cable', 'Titan Core', 'Abyssal Wire', 'Mythril Spool', 'Starforged Line', 'Leviathan Braid'],
+    requiredPlayerLevel: (next) => [1, 2, 5, 9, 14, 20, 27, 35, 44, 46, 50][Math.min(10, Math.max(0, next - 1))],
     valueLabel: (lvl) => `${getMaxLineDepth(lvl)}m`
   },
   {
