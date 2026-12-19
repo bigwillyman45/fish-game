@@ -1,5 +1,8 @@
 import {
   ABILITIES,
+  HUNGRY_THRESHOLD,
+  fishNeedsReleaseConfirm,
+  getBondInfo,
   DECOR_ITEMS,
   GEAR_TIER_META,
   MAX_PLAYER_LEVEL,
@@ -19,6 +22,12 @@ import {
   getUpgradeTier,
   getZoneSpecies
 } from '../data/catalog';
+import { ACHIEVEMENTS, TITLES, getZoneBonusPct } from '../data/achievements';
+import {
+  BOBBER_LIST, DERBY_CASTS, DERBY_TIERS, JUNK_ITEMS, LURE_LIST, RARE_SPECIES, SKILL_RANKS,
+  ensureDerbyWeek, getBaseEffectiveSkill, getDailyQuest, getDerbyTierDef, getEquippedLureDef,
+  getRodSkillBonus, getTrainSkillState, isDailyComplete
+} from '../data/fishing';
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
@@ -79,6 +88,20 @@ const ICONS = {
 const TUG_ABILITY = ABILITIES.find((a) => a.id === 'tug');
 const STEADY_ABILITY = ABILITIES.find((a) => a.id === 'steady');
 
+function escapeHtml(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
+function meter(value: number, max: number, cls = 'skill-bar'): string {
+  return `<span class="${cls}"><span style="width:${Math.min(100, value / max * 100)}%"></span></span>`;
+}
+
+function bondRow(fish: FishInstance): string {
+  const bond = getBondInfo(fish);
+  return `<div class="bond-badge">Bond: ${bond.name} +${bond.bonusPct}%</div>${meter(bond.progressPct, 100, 'bond-bar')}`;
+}
+
 export class GameUI {
   private root: HTMLElement;
   private actions: UIActions;
@@ -86,7 +109,13 @@ export class GameUI {
   private toastTimer: number | null = null;
 
   private lastHudKey = '';
-  private lastHud: HudSnapshot | null = null;
+  private lastStateKey = '';
+  private lastArgs?: Parameters<GameUI['render']>;
+  private photoMode = false;
+  private confirmReleaseUid: string | null = null;
+  private drafts = new Map<string, string>();
+  private collectPillEl: HTMLButtonElement | null = null;
+  private hungerRefs = new Map<string, { bar: HTMLElement; label: HTMLElement }>();
   private confirmReset = false;
 
   // Live aquarium DOM refs (updated without thrashing)
@@ -210,6 +239,8 @@ export class GameUI {
   }
 
   private updateLiveAquariumTimers(hud: HudSnapshot): void {
+    const collect = this.collectPillEl?.lastChild;
+    if (collect) collect.textContent = ` Collect +${hud.pendingPearls}`;
     if (this.staminaRegenEl) {
       const show = hud.stamina < hud.maxStamina && hud.staminaRegenSec > 0;
       this.staminaRegenEl.textContent = show ? `+1 ${Math.ceil(hud.staminaRegenSec)}s` : '';
@@ -226,6 +257,8 @@ export class GameUI {
   }
 
   private clearLiveRefs(): void {
+    this.collectPillEl = null;
+    this.hungerRefs.clear();
     this.staminaRegenEl = null;
     this.forageLabelEl = null;
     this.forageBtnEl = null;
@@ -250,14 +283,16 @@ export class GameUI {
     selectedFish: FishInstance | null,
     lastResult: DiveResult | null
   ): void {
-    this.lastHud = hud;
+    const sameSheet = activeSheet && this.lastArgs?.[2] === activeSheet &&
+      (activeSheet !== 'shop' || this.lastArgs[3] === shopTab);
+    if (!sameSheet) {
+      this.confirmReleaseUid = null;
+      this.drafts.clear();
+      this.confirmReset = false;
+    }
+    this.lastArgs = [save, hud, activeSheet, shopTab, selectedFish, lastResult];
 
-    const hungerKey =
-      activeSheet === 'roster'
-        ? `${save.tankFish.map((f) => Math.round(f.hunger / 5)).join(',')}|${save.storedFish.map((f) => Math.round(f.hunger / 5)).join(',')}`
-        : '';
-
-    const key = JSON.stringify({
+    const stateKey = JSON.stringify({
       m: hud.mode,
       p: hud.pearls,
       lv: hud.level,
@@ -272,7 +307,13 @@ export class GameUI {
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
       mu: hud.muted,
-      pp: hud.pendingPearls,
+      pp: activeSheet ? undefined : hud.pendingPearls,
+      photo: this.photoMode,
+      daily: save.daily,
+      derby: save.derby,
+      skill: [save.anglerSkill, save.skillRank, hud.titleName],
+      gear: [save.lures, save.selectedLure, save.ownedBobbers, save.equippedBobber],
+      guide: activeSheet === 'guide' ? [save.achievements, save.equippedTitle, save.namedRares, save.junkCaught] : undefined,
       sh: activeSheet,
       tab: shopTab,
       sf: selectedFish?.uid ?? null,
@@ -290,30 +331,48 @@ export class GameUI {
       zones: save.unlockedZones.length,
       upg: save.upgrades,
       stored: save.storedFish.length,
-      hk: hungerKey,
+      roster: activeSheet === 'roster'
+        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp])
+        : undefined,
+
       lr: lastResult
         ? `${lastResult.zoneId}:${lastResult.catches.length}:${lastResult.snapped}:${lastResult.xpGained}:${lastResult.leveledUpTo ?? 0}:${lastResult.shieldBlocksUsed}`
         : '',
-      cr: this.confirmReset
     });
 
+    // Timer-only updates preserve confirmation. A changed roster or action cancels it.
+    if (stateKey !== this.lastStateKey) this.confirmReleaseUid = null;
+    this.lastStateKey = stateKey;
+    const key = stateKey + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
     if (key === this.lastHudKey) {
       if (hud.mode === 'aquarium') {
         this.updateLiveAquariumTimers(hud);
+        this.updateHunger(save);
       }
       return;
     }
     this.lastHudKey = key;
 
+    const scroll = sameSheet ? this.root.querySelector('.sheet-body')?.scrollTop : 0;
     this.root.innerHTML = '';
     this.clearLiveRefs();
+    this.root.classList.toggle('photo-mode', this.photoMode);
+    if (this.photoMode) {
+      this.root.innerHTML = `<div class="photo-bar">
+        <button type="button" class="btn btn-primary" id="btn-photo-save">Save Photo</button>
+        <button type="button" class="btn btn-ghost" id="btn-photo-exit">Exit</button>
+      </div>`;
+      this.root.querySelector('#btn-photo-save')?.addEventListener('click', () => this.savePhoto());
+      this.root.querySelector('#btn-photo-exit')?.addEventListener('click', () => this.togglePhotoMode());
+      return;
+    }
 
     if (hud.mode === 'dive') {
       this.renderDiveHUD(hud, save.divesCompleted === 0);
       return;
     }
 
-    this.renderAquariumHUD(hud);
+    this.renderAquariumHUD(hud, save);
 
     // Side Quick Actions
     if (!activeSheet) {
@@ -321,6 +380,7 @@ export class GameUI {
       fabWrap.className = 'aquarium-actions';
       if (hud.pendingPearls > 0) {
         const colBtn = document.createElement('button');
+        this.collectPillEl = colBtn;
         colBtn.className = 'fab-pill collect';
         colBtn.innerHTML = `<span class="pearl-dot gold"></span> Collect +${hud.pendingPearls}`;
         colBtn.addEventListener('click', () => this.actions.onCollectAll());
@@ -363,14 +423,16 @@ export class GameUI {
       const sp = SPECIES_MAP[selectedFish.speciesId];
       if (sp) {
         const meta = RARITY_META[sp.rarity];
-        const isHungry = selectedFish.hunger < 35;
+        const isHungry = selectedFish.hunger < HUNGRY_THRESHOLD;
         const pop = document.createElement('div');
         pop.className = 'fish-popover';
         pop.innerHTML = `
           <button class="fish-popover-close" aria-label="Close">×</button>
           <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
           <div>
-            <div class="fish-popover-title">${sp.name}</div>
+            <div class="fish-popover-title">${escapeHtml(selectedFish.nickname || sp.name)}</div>
+            ${selectedFish.nickname ? `<div class="fish-popover-meta">${sp.name}</div>` : ''}
+            ${bondRow(selectedFish)}
             <div class="fish-popover-meta">
               <span class="badge" style="color:${meta.color};background:${meta.bg};padding:1px 6px;">${meta.label}</span>
               · ${Math.round(sp.baseSize * selectedFish.sizeFactor * 0.6)}cm
@@ -416,10 +478,38 @@ export class GameUI {
 
     if (activeSheet) {
       this.renderSheet(save, activeSheet, shopTab, lastResult);
+      this.updateHunger(save);
+      const body = this.root.querySelector('.sheet-body');
+      if (body && scroll) body.scrollTop = scroll;
     }
   }
 
-  private renderAquariumHUD(hud: HudSnapshot): void {
+  private refresh(): void {
+    if (this.lastArgs) this.render(...this.lastArgs);
+  }
+
+  private togglePhotoMode(): void {
+    this.photoMode = !this.photoMode;
+    this.refresh();
+  }
+
+  private savePhoto(): void {
+    const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas');
+    if (!canvas) return this.showToast('Photo unavailable');
+    canvas.toBlob(blob => {
+      if (!blob) return this.showToast('Photo unavailable');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `tideglass-tank-${Date.now()}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+      this.showToast('Photo saved!');
+    }, 'image/png');
+  }
+
+  private renderAquariumHUD(hud: HudSnapshot, save: SaveState): void {
     const tierMeta = GEAR_TIER_META[hud.rodTier];
     const isMaxLevel = hud.level >= MAX_PLAYER_LEVEL;
     const xpPct = isMaxLevel
@@ -442,9 +532,22 @@ export class GameUI {
             <div class="level-xp-text">${isMaxLevel ? `${hud.rodTitle} · MAX` : `${hud.xp}/${hud.xpForNext} XP`}</div>
           </div>
         </div>
+        <button type="button" class="icon-btn" id="btn-photo" aria-label="Photo mode">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 7h5l2-3h4l2 3h5v13H3Z"/><circle cx="12" cy="13" r="4"/>
+          </svg>
+        </button>
         <button class="icon-btn" id="btn-mute" aria-label="Toggle sound">
           ${hud.muted ? ICONS.soundOff : ICONS.soundOn}
         </button>
+      </div>
+      <div class="hud-row">
+        <button type="button" class="skill-pill" id="btn-angler">
+          ${ICONS.fish}
+          <span>${hud.skillRankName} ${hud.anglerSkill}/${hud.skillCap}${meter(hud.anglerSkill, hud.skillCap)}</span>
+          ${hud.anglerSkill >= hud.skillCap && getTrainSkillState(save).canTrain ? '<span class="skill-train-hint">Train!</span>' : ''}
+        </button>
+        ${hud.titleName ? `<span class="equipped-title">${escapeHtml(hud.titleName)}</span>` : ''}
       </div>
       <div class="resource-row">
         <div class="res-pill" title="Pearls">
@@ -474,6 +577,11 @@ export class GameUI {
 
     this.root.appendChild(top);
     this.staminaRegenEl = top.querySelector('#stamina-regen');
+    top.querySelector('#btn-photo')?.addEventListener('click', () => this.togglePhotoMode());
+    top.querySelector('#btn-angler')?.addEventListener('click', () => {
+      this.actions.onSetShopTab('angler');
+      this.actions.onOpenSheet('shop');
+    });
     top.querySelector('#btn-mute')?.addEventListener('click', () => this.actions.onToggleMute());
     top.querySelector('#btn-roster')?.addEventListener('click', () => {
       this.confirmReset = false;
@@ -614,11 +722,12 @@ export class GameUI {
   }
 
   private fillDiveSelect(panel: HTMLElement, save: SaveState): void {
+    const lure = getEquippedLureDef(save);
     const currentLine = getMaxLineDepth(save.upgrades.line);
     panel.appendChild(
       this.makeHeader(
         'Cast Your Line',
-        `Each cast costs 1 🪱 Bait & 1 ⚡ Stamina · Line ${currentLine}m`
+        `Each cast costs 1 🪱 Bait & 1 ⚡ Stamina · Line ${currentLine}m · Lure: ${lure?.name ?? 'None'}${save.derby.active ? ` · Derby cast ${save.derby.castsUsed + 1}/${DERBY_CASTS}` : ''}`
       )
     );
     const body = document.createElement('div');
@@ -630,20 +739,20 @@ export class GameUI {
 
     for (const z of ZONES) {
       const unlocked = save.unlockedZones.includes(z.id);
-      const levelLocked = save.anglerSkill < z.requiredSkill;
+      const skillLocked = save.anglerSkill < z.requiredSkill;
       const zSpecies = getZoneSpecies(z.id);
       const foundInZone = zSpecies.filter((s) => !!save.discoveries[s.id]).length;
-      const canUnlock = !levelLocked && discoveredCount >= z.requiredSpecies && save.pearls >= z.unlockCost;
+      const canUnlock = !skillLocked && discoveredCount >= z.requiredSpecies && save.pearls >= z.unlockCost;
       const shortLine = currentLine < z.minLineDepth;
 
       const card = document.createElement('div');
-      card.className = `zone-card${levelLocked ? ' zone-locked' : ''}`;
+      card.className = `zone-card${skillLocked ? ' zone-locked' : ''}`;
       card.style.background = `linear-gradient(135deg, ${z.topColor}cc, ${z.deepColor}f2)`;
       card.innerHTML = `
         <div class="card-col">
           <div class="card-title">
             <span>${z.name}</span>
-            ${levelLocked ? `<span class="badge lock-badge">Skill ${z.requiredSkill}</span>` : ''}
+            ${skillLocked ? `<span class="badge lock-badge">Skill ${z.requiredSkill}</span>` : ''}
           </div>
           <div class="card-desc" style="color:rgba(240,253,255,0.86)">${z.subtitle}</div>
           <div class="zone-meta">
@@ -660,10 +769,10 @@ export class GameUI {
       const cta = card.querySelector('#zone-cta') as HTMLElement;
       if (unlocked) {
         const btn = document.createElement('button');
-        if (levelLocked) {
+        if (skillLocked) {
           btn.className = 'btn btn-ghost';
           btn.disabled = true;
-          btn.textContent = `Skill ${z.requiredSkill} req`;
+          btn.textContent = `Need Skill ${z.requiredSkill}`;
         } else if (noBait) {
           btn.className = 'btn btn-ghost';
           btn.disabled = true;
@@ -678,7 +787,7 @@ export class GameUI {
           btn.addEventListener('click', () => this.actions.onStartDive(z.id));
         }
         cta.appendChild(btn);
-      } else if (levelLocked) {
+      } else if (skillLocked) {
         const btn = document.createElement('button');
         btn.className = 'btn btn-ghost';
         btn.disabled = true;
@@ -864,8 +973,128 @@ export class GameUI {
     panel.appendChild(body);
   }
 
+  private section(body: HTMLElement, title: string): void {
+    const heading = document.createElement('div');
+    heading.className = 'section-label';
+    heading.textContent = title;
+    body.appendChild(heading);
+  }
+
+  private entry(body: HTMLElement, title: string, description: string, locked = false): HTMLElement {
+    const card = document.createElement('section');
+    card.className = `card log-card${locked ? ' locked' : ''}`;
+    card.innerHTML = `<div class="card-title">${title}</div><div class="card-desc">${description}</div>`;
+    body.appendChild(card);
+    return card;
+  }
+
+  private action(card: HTMLElement, label: string, run: () => void, disabled = false): void {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-primary';
+    button.textContent = label;
+    button.disabled = disabled;
+    button.addEventListener('click', run);
+    card.appendChild(button);
+  }
+
+  private fillAnglerTab(body: HTMLElement, save: SaveState): void {
+    const rank = SKILL_RANKS[save.skillRank];
+    const { next, atCap, canTrain, reason } = getTrainSkillState(save);
+    const trainer = this.entry(body, `Dock Trainer · ${rank.name}`, `
+      Skill ${save.anglerSkill} / ${rank.cap}${meter(save.anglerSkill, rank.cap)}
+      Rod +${getRodSkillBonus(save.level)} · Effective skill ${getBaseEffectiveSkill(save)}<br>
+      Exceed a zone’s skill requirement to improve mastery, find rarer fish and catch less junk.
+      <div class="rank-note">${next
+        ? `${atCap ? 'Skill cap reached - train to raise it.<br>' : ''}Level ${next.requiredLevel} ${save.level >= next.requiredLevel ? 'met' : 'required'} · ${reason ?? 'Ready to train'}`
+        : `${rank.name} rank mastered - skill cap ${rank.cap}.`}</div>`);
+    if (next) this.action(trainer, `Train ${next.name} - ${next.cost} pearls`, () => this.actions.onTrainSkill(), !canTrain);
+
+    const daily = save.daily;
+    const q = getDailyQuest(daily);
+    const quest = this.entry(body, `Dock Daily · ${q.title}`, `
+      ${q.description} · ${daily.progress}/${q.target}${meter(daily.progress, q.target)}
+      Reward: ${q.rewardText}${daily.claimed ? '<br>Claimed today - come back tomorrow.' : ''}`);
+    if (!daily.claimed) this.action(quest, 'Claim', () => this.actions.onClaimDaily(), !isDailyComplete(daily));
+
+    const derby = ensureDerbyWeek(save.derby);
+    const tier = getDerbyTierDef(derby.rewardTier);
+    const status = derby.active
+      ? `Cast ${derby.castsUsed}/${DERBY_CASTS} complete - Score ${derby.score}`
+      : !derby.castsUsed
+        ? `Enter the Derby to lock in ${DERBY_CASTS} casts this week.`
+        : tier
+          ? `${tier.name} · Score ${derby.score}<br>Reward: ${tier.rewardText}${derby.rewarded ? '<br>Reward claimed.' : ''}`
+          : 'No medal this week - try again next week.';
+    const race = this.entry(body, `Pearl Derby · Best ${derby.bestScore}`, `
+      ${DERBY_CASTS} casts - pearls kept + 20 per fish + 10 per junk<br>
+      ${DERBY_TIERS.map(t => `${t.name} ${t.threshold}`).join(' · ')}
+      <div class="rank-note">${status}</div>`);
+    if (!derby.active && !derby.castsUsed) this.action(race, 'Enter', () => this.actions.onEnterDerby());
+    if (!derby.active && tier && !derby.rewarded) this.action(race, 'Claim', () => this.actions.onClaimDerby());
+
+    this.section(body, 'Lures');
+    for (const lure of LURE_LIST) {
+      const count = save.lures[lure.id] ?? 0;
+      const selected = save.selectedLure === lure.id;
+      const locked = save.skillRank < lure.requiredRank;
+      const card = this.entry(body, `${lure.icon} ${lure.name} · Owned ${count}`,
+        lure.description + (selected ? '<div class="rank-note">Selected for next cast</div>' : ''));
+      card.classList.toggle('selected-gear', selected);
+      this.action(card, locked ? `${SKILL_RANKS[lure.requiredRank].name} required` : `Buy · ${lure.cost} pearls`,
+        () => this.actions.onBuyLure(lure.id), locked || save.pearls < lure.cost);
+      if (count) this.action(card, selected ? 'Unequip (next cast)' : 'Use next cast',
+        () => this.actions.onSelectLure(selected ? null : lure.id));
+    }
+
+    this.section(body, 'Bobbers');
+    for (const b of BOBBER_LIST) {
+      const owned = save.ownedBobbers.includes(b.id);
+      const equipped = save.equippedBobber === b.id;
+      const card = this.entry(body, `${b.icon} ${b.name}`,
+        b.description + (owned ? '' : `<br>Locked · ${b.source}`), !owned);
+      card.classList.toggle('selected-gear', equipped);
+      if (owned) this.action(card, equipped ? 'Equipped' : 'Equip', () => this.actions.onEquipBobber(b.id), equipped);
+    }
+  }
+
+  private fillTideLog(body: HTMLElement, save: SaveState): void {
+    const earned = ACHIEVEMENTS.filter(a => save.achievements[a.id] != null).length;
+    this.section(body, `Tide Log · Achievements & Titles (${earned}/${ACHIEVEMENTS.length})`);
+    for (const a of ACHIEVEMENTS) {
+      const unlocked = save.achievements[a.id] != null;
+      this.entry(body, `${a.name} · ${unlocked ? 'Unlocked' : 'Locked'}`,
+        `${a.description}<br>Reward: ${a.rewardText}`, !unlocked);
+    }
+    this.section(body, 'Titles');
+    for (const t of TITLES) {
+      const unlocked = save.achievements[t.id] != null;
+      const equipped = save.equippedTitle === t.id;
+      const card = this.entry(body, t.title, t.achievementName, !unlocked);
+      if (unlocked) this.action(card, equipped ? 'Unequip' : 'Equip',
+        () => this.actions.onEquipTitle(equipped ? null : t.id));
+    }
+
+    const rares = RARE_SPECIES.filter(s => save.discoveries[s.id] || save.namedRares[s.id]);
+    this.section(body, `Named Rares (${rares.length}/${RARE_SPECIES.length})`);
+    for (const sp of RARE_SPECIES) {
+      const zone = ZONE_MAP[sp.zone].name;
+      const caught = save.namedRares[sp.id] ?? save.discoveries[sp.id];
+      if (caught) this.entry(body, `${sp.name} · Caught ×${caught.count}`, `${zone} · ${sp.note}`);
+      else this.entry(body, '???', `Rumored to haunt ${zone}`, true);
+    }
+
+    const junk = JUNK_ITEMS.filter(j => save.junkCaught[j.id] > 0);
+    this.section(body, `Dock Junk Collection (${junk.length}/${JUNK_ITEMS.length})`);
+    for (const j of JUNK_ITEMS) {
+      const count = save.junkCaught[j.id];
+      if (count > 0) this.entry(body, `${j.icon} ${j.name} ×${count}`, `${j.flavor} · ${j.pearlValue} pearls`);
+      else this.entry(body, '???', 'Undiscovered', true);
+    }
+  }
+
   private fillGuideSheet(panel: HTMLElement, save: SaveState): void {
-    const discovered = Object.keys(save.discoveries).length;
+    const discovered = SPECIES.filter(sp => save.discoveries[sp.id]).length;
     panel.appendChild(
       this.makeHeader('Field Guide', `${discovered} of ${SPECIES.length} species discovered`)
     );
@@ -877,7 +1106,8 @@ export class GameUI {
       const found = list.filter((s) => !!save.discoveries[s.id]).length;
       const head = document.createElement('div');
       head.className = 'zone-section-title';
-      head.innerHTML = `<span style="color:${z.badgeColor}">${z.name}</span><span style="color:var(--text-muted);font-size:12px;">${found}/${list.length}</span>`;
+      const bonus = getZoneBonusPct(save.discoveries, z.id);
+      head.innerHTML = `<span style="color:${z.badgeColor}">${z.name}</span><span style="color:var(--text-muted);font-size:12px;">${found}/${list.length}</span>${bonus ? `<small>+${bonus}% tank pearls complete!</small>` : ""}`;
       body.appendChild(head);
 
       const grid = document.createElement('div');
@@ -909,6 +1139,7 @@ export class GameUI {
       body.appendChild(grid);
     }
 
+    this.fillTideLog(body, save);
     panel.appendChild(body);
   }
 
@@ -922,15 +1153,17 @@ export class GameUI {
     );
 
     const tabs = document.createElement('div');
-    tabs.className = 'tabs tabs-4';
+    tabs.className = 'tabs tabs-5';
     const tabDefs: { id: ShopTab; label: string }[] = [
       { id: 'supplies', label: 'Supplies' },
       { id: 'upgrades', label: 'Gear' },
+      { id: 'angler', label: 'Angler' },
       { id: 'decor', label: 'Decor' },
       { id: 'themes', label: 'Themes' }
     ];
     tabDefs.forEach(({ id, label }) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = `tab-btn${shopTab === id ? ' active' : ''}`;
       btn.textContent = label;
       btn.addEventListener('click', () => this.actions.onSetShopTab(id));
@@ -941,7 +1174,9 @@ export class GameUI {
     const body = document.createElement('div');
     body.className = 'sheet-body';
 
-    if (shopTab === 'supplies') {
+    if (shopTab === 'angler') {
+      this.fillAnglerTab(body, save);
+    } else if (shopTab === 'supplies') {
       for (const s of SUPPLIES) {
         const levelLocked = save.level < s.requiredLevel;
         const canBuy = !levelLocked && save.pearls >= s.cost;
@@ -1071,85 +1306,92 @@ export class GameUI {
     panel.appendChild(body);
   }
 
-  private renderFishHungerRow(fish: FishInstance, pearlRate: number): string {
-    const hunger = Math.max(0, Math.min(100, Math.round(fish.hunger)));
-    const isHungry = hunger < 35;
-    const fillColor = isHungry ? '#ff9f43' : hunger < 65 ? '#ffd466' : '#5ef0b2';
-    return `
-      <div class="card-desc${isHungry ? ' rate-dim' : ''}">
-        <span class="${isHungry ? 'rate-striked' : ''}">+${pearlRate}/min pearls</span>
-        ${isHungry ? `<span class="badge hungry-badge">Hungry!</span>` : ''}
-      </div>
-      <div class="hunger-bar-wrap" title="Hunger ${hunger}%">
-        <div class="hunger-bar-fill" style="width:${hunger}%;background:${fillColor};"></div>
-      </div>
-    `;
+  private updateHunger(save: SaveState): void {
+    if (!this.hungerRefs.size) return;
+    for (const fish of [...save.tankFish, ...save.storedFish]) {
+      const refs = this.hungerRefs.get(fish.uid);
+      if (!refs) continue;
+      const hunger = Math.max(0, Math.min(100, Math.round(fish.hunger)));
+      const hungry = fish.hunger < HUNGRY_THRESHOLD;
+      const text = `Hunger ${hunger}%${hungry ? ' · Hungry!' : ''}`;
+      if (refs.label.textContent === text) continue;
+      refs.label.textContent = text;
+      refs.bar.style.width = `${hunger}%`;
+      refs.bar.style.background = hungry ? '#ff9f43' : hunger < 65 ? '#ffd466' : 'var(--accent-mint)';
+      refs.label.classList.toggle('rate-dim', hungry);
+    }
   }
 
   private fillRosterSheet(panel: HTMLElement, save: SaveState): void {
     const cap = getTankCapacity(save.upgrades.capacity);
-    panel.appendChild(
-      this.makeHeader('My Fish', `${save.tankFish.length}/${cap} swimming · ${save.storedFish.length} in cove storage`)
-    );
+    panel.appendChild(this.makeHeader('My Fish',
+      `${save.tankFish.length}/${cap} swimming · ${save.storedFish.length} in cove storage`));
     const body = document.createElement('div');
     body.className = 'sheet-body';
+    const canRelease = save.tankFish.length + save.storedFish.length > 1;
 
-    const tankLbl = document.createElement('div');
-    tankLbl.className = 'section-label';
-    tankLbl.textContent = 'Swimming in Aquarium';
-    body.appendChild(tankLbl);
-
-    for (const f of save.tankFish) {
-      const sp = SPECIES_MAP[f.speciesId];
-      if (!sp) continue;
-      const meta = RARITY_META[sp.rarity];
-      const canRelease = save.tankFish.length + save.storedFish.length > 1;
-      const card = document.createElement('div');
-      card.className = 'card';
-      card.innerHTML = `
-        <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" style="width:54px;height:40px;object-fit:contain;" />
-        <div class="card-col">
-          <div class="card-title">${sp.name} <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span></div>
-          <div class="card-desc">${Math.round(sp.baseSize * f.sizeFactor * 0.6)}cm</div>
-          ${this.renderFishHungerRow(f, sp.pearlRate)}
-        </div>
-        <div style="display:flex;flex-direction:column;gap:5px;">
-          <button class="btn btn-ghost" data-act="store" style="padding:5px 10px;font-size:11px;">Store</button>
-          <button class="btn btn-danger" data-act="sell" ${canRelease ? '' : 'disabled'} style="padding:5px 10px;font-size:11px;">+${sp.sellValue}</button>
-        </div>
-      `;
-      card.querySelector('[data-act="store"]')?.addEventListener('click', () => this.actions.onMoveFishToStorage(f.uid));
-      card.querySelector('[data-act="sell"]')?.addEventListener('click', () => this.actions.onReleaseFish(f.uid));
-      body.appendChild(card);
-    }
-
-    if (save.storedFish.length > 0) {
-      const storeLbl = document.createElement('div');
-      storeLbl.className = 'section-label';
-      storeLbl.textContent = 'Cove Storage';
-      body.appendChild(storeLbl);
-
-      const hasRoom = save.tankFish.length < cap;
-      for (const f of save.storedFish) {
+    for (const stored of [false, true]) {
+      const fish = stored ? save.storedFish : save.tankFish;
+      if (stored && !fish.length) continue;
+      this.section(body, stored ? 'Cove Storage' : 'Swimming in Aquarium');
+      for (const f of fish) {
         const sp = SPECIES_MAP[f.speciesId];
         if (!sp) continue;
+        const uid = escapeHtml(f.uid);
         const meta = RARITY_META[sp.rarity];
+        const confirming = this.confirmReleaseUid === f.uid;
         const card = document.createElement('div');
-        card.className = 'card';
+        card.className = 'card roster-card';
         card.innerHTML = `
-          <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" style="width:54px;height:40px;object-fit:contain;" />
+          <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
           <div class="card-col">
-            <div class="card-title">${sp.name} <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span></div>
-            <div class="card-desc">${Math.round(sp.baseSize * f.sizeFactor * 0.6)}cm</div>
-            ${this.renderFishHungerRow(f, sp.pearlRate)}
+            <div class="card-title">${escapeHtml(f.nickname || sp.name)}
+              <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
+            </div>
+            <div class="card-desc">${f.nickname ? sp.name + ' · ' : ''}${Math.round(sp.baseSize * f.sizeFactor * 0.6)}cm · +${sp.pearlRate}/min</div>
+            ${bondRow(f)}
+            <div class="card-desc" data-hunger-label="${uid}"></div>
+            <div class="hunger-bar-wrap"><div class="hunger-bar-fill" data-hunger-bar="${uid}"></div></div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;">
-            <button class="btn btn-primary" data-act="add" ${hasRoom ? '' : 'disabled'} style="padding:5px 10px;font-size:11px;">Add</button>
-            <button class="btn btn-danger" data-act="sell" style="padding:5px 10px;font-size:11px;">+${sp.sellValue}</button>
+          <div class="fish-actions">
+            <button type="button" class="btn btn-ghost" data-act="${stored ? 'add' : 'store'}"
+              ${stored && save.tankFish.length >= cap ? 'disabled' : ''}>${stored ? 'Add' : 'Store'}</button>
+            <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
+              ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Release'} +${sp.sellValue}</button>
           </div>
-        `;
-        card.querySelector('[data-act="add"]')?.addEventListener('click', () => this.actions.onMoveFishToTank(f.uid));
-        card.querySelector('[data-act="sell"]')?.addEventListener('click', () => this.actions.onReleaseFish(f.uid));
+          <div class="nick-row">
+            <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${sp.name}" data-nick-input="${uid}">
+            <button type="button" class="btn btn-ghost" data-act="rename">Save</button>
+          </div>`;
+        this.hungerRefs.set(f.uid, {
+          bar: card.querySelector<HTMLElement>('[data-hunger-bar]')!,
+          label: card.querySelector<HTMLElement>('[data-hunger-label]')!
+        });
+        const input = card.querySelector('input')!;
+        input.value = this.drafts.get(f.uid) ?? f.nickname ?? '';
+        input.addEventListener('input', () => this.drafts.set(f.uid, input.value));
+        card.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
+          const value = input.value;
+          this.drafts.delete(f.uid);
+          this.confirmReleaseUid = null;
+          this.actions.onRenameFish(f.uid, value);
+          this.refresh();
+        });
+        card.querySelector('.fish-actions button')?.addEventListener('click', () => {
+          this.confirmReleaseUid = null;
+          if (stored) this.actions.onMoveFishToTank(f.uid);
+          else this.actions.onMoveFishToStorage(f.uid);
+        });
+        card.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
+          this.confirmReset = false;
+          if (!confirming && fishNeedsReleaseConfirm(f)) {
+            this.confirmReleaseUid = f.uid;
+            this.refresh();
+            return;
+          }
+          this.confirmReleaseUid = null;
+          this.actions.onReleaseFish(f.uid);
+        });
         body.appendChild(card);
       }
     }
@@ -1161,9 +1403,8 @@ export class GameUI {
     resetBtn.addEventListener('click', () => {
       if (!this.confirmReset) {
         this.confirmReset = true;
-        if (this.lastHud) {
-          this.render(save, this.lastHud, 'roster', 'supplies', null, null);
-        }
+        this.confirmReleaseUid = null;
+        this.refresh();
       } else {
         this.confirmReset = false;
         this.actions.onResetSave();
