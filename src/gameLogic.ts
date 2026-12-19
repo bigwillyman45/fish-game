@@ -1,0 +1,288 @@
+import { ACHIEVEMENTS, type AchievementDef } from './data/achievements';
+import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES_MAP } from './data/catalog';
+import {
+  DAILY_QUEST_MAP,
+  DERBY_CASTS,
+  JUNK_MAP,
+  RARE_MAP,
+  getDailyQuest,
+  getDateKey,
+  getDerbyDiveScore,
+  getDerbyTier,
+  getDerbyTierDef,
+  getNextSkillRank,
+  getSkillCap,
+  getSkillGainForCatch,
+  createDailyState,
+  ensureDerbyWeek,
+  getWeekKey
+} from './data/fishing';
+import type { DecorKind, DecorTapEffect, DiveResult, Rarity, SaveState } from './types';
+
+// ---------------------------------------------------------------------------
+// Skill-ups
+// ---------------------------------------------------------------------------
+
+export interface SkillUpResult {
+  gained: number;
+  skill: number;
+  cap: number;
+  /** True when skill sits at the current rank cap after applying catches. */
+  atCap: boolean;
+  /** True when some of the earned skill was lost to the cap. */
+  blocked: boolean;
+  /** Next rank to train, if any. */
+  nextRankName: string | null;
+}
+
+export function getCatchRarity(speciesId: string): Rarity {
+  return SPECIES_MAP[speciesId]?.rarity ?? 'common';
+}
+
+/** Apply Angler Skill gains for landed (non-junk) fish, clamped to the current rank cap. */
+export function applySkillUps(save: SaveState, speciesIds: string[]): SkillUpResult {
+  const cap = getSkillCap(save.skillRank);
+  const before = save.anglerSkill;
+  let skill = before;
+  let blocked = false;
+  for (const id of speciesIds) {
+    const gain = getSkillGainForCatch(getCatchRarity(id));
+    if (skill + gain > cap) blocked = true;
+    skill = Math.min(cap, skill + gain);
+  }
+  skill = Math.max(before, skill);
+  save.anglerSkill = skill;
+  return {
+    gained: skill - before,
+    skill,
+    cap,
+    atCap: skill >= cap,
+    blocked,
+    nextRankName: getNextSkillRank(save.skillRank)?.name ?? null
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Junk salvage
+// ---------------------------------------------------------------------------
+
+export interface SalvageResult {
+  pearls: number;
+  count: number;
+}
+
+/** Salvage junk ids: pearls (value * mult, rounded), junkCaught and stats. Kept even on a snap. */
+export function salvageJunk(save: SaveState, junkIds: string[] | undefined, pearlMult: number): SalvageResult {
+  let pearls = 0;
+  let count = 0;
+  for (const id of junkIds ?? []) {
+    const def = JUNK_MAP[id];
+    if (!def) continue;
+    pearls += Math.round(def.pearlValue * pearlMult);
+    count += 1;
+    save.junkCaught[id] = (save.junkCaught[id] ?? 0) + 1;
+  }
+  save.stats.junkLanded += count;
+  save.pearls += pearls;
+  save.totalPearlsEarned += pearls;
+  return { pearls, count };
+}
+
+// ---------------------------------------------------------------------------
+// Landed catches (discoveries, named rares, stats)
+// ---------------------------------------------------------------------------
+
+export function recordLandedCatches(save: SaveState, result: DiveResult, now: number): void {
+  const kept = result.pearlsCollected + result.bonusPearls;
+  save.stats.divePearls += kept;
+  for (const item of result.catches) {
+    const existing = save.discoveries[item.speciesId];
+    if (!existing) {
+      save.discoveries[item.speciesId] = { count: 1, bestSize: item.sizeFactor, firstCaughtAt: now };
+    } else {
+      existing.count += 1;
+      existing.bestSize = Math.max(existing.bestSize, item.sizeFactor);
+    }
+    save.stats.fishLanded += 1;
+    if (getCatchRarity(item.speciesId) === 'mythic') save.stats.mythicsLanded += 1;
+    if (RARE_MAP[item.speciesId]) {
+      const nr = save.namedRares[item.speciesId];
+      if (nr) nr.count += 1;
+      else save.namedRares[item.speciesId] = { count: 1, firstAt: now };
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dock Daily
+// ---------------------------------------------------------------------------
+
+export function refreshDaily(save: SaveState, today: string = getDateKey()): boolean {
+  if (save.daily.dateKey === today) return false;
+  save.daily = createDailyState(today);
+  return true;
+}
+
+export function dailyProgressDelta(questId: string, result: DiveResult): number {
+  if (result.snapped) return 0;
+  switch (questId) {
+    case 'land_fish_3':
+    case 'land_fish_6':
+      return result.catches.length;
+    case 'land_rare_1':
+      return result.catches.filter((c) => {
+        const r = getCatchRarity(c.speciesId);
+        return r === 'rare' || r === 'mythic';
+      }).length;
+    case 'collect_pearls_25':
+      return result.pearlsCollected + result.bonusPearls;
+    default:
+      return 0;
+  }
+}
+
+export function updateDailyProgress(save: SaveState, result: DiveResult): boolean {
+  const quest = DAILY_QUEST_MAP[save.daily.questId];
+  if (!quest || save.daily.claimed) return false;
+  const delta = dailyProgressDelta(quest.id, result);
+  if (delta <= 0) return false;
+  const before = save.daily.progress;
+  save.daily.progress = Math.min(quest.target, before + delta);
+  return save.daily.progress >= quest.target && before < quest.target;
+}
+
+export function canClaimDaily(save: SaveState): boolean {
+  return !save.daily.claimed && save.daily.progress >= getDailyQuest(save.daily).target;
+}
+
+/** Applies the reward and marks claimed. Returns false when not claimable. */
+export function claimDailyReward(save: SaveState): boolean {
+  if (!canClaimDaily(save)) return false;
+  const q = getDailyQuest(save.daily);
+  save.pearls += q.pearls;
+  save.totalPearlsEarned += q.pearls;
+  if (q.bait) save.bait = Math.min(MAX_BAIT_STOCK, save.bait + q.bait);
+  if (q.food) save.food = Math.min(MAX_FOOD_STOCK, save.food + q.food);
+  if (q.lure) save.lures[q.lure] = (save.lures[q.lure] ?? 0) + (q.lureCount ?? 1);
+  save.daily.claimed = true;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Weekly Pearl Derby
+// ---------------------------------------------------------------------------
+
+export function refreshDerby(save: SaveState, weekKey: string = getWeekKey()): boolean {
+  if (save.derby.weekKey === weekKey) return false;
+  save.derby = ensureDerbyWeek(save.derby, weekKey);
+  return true;
+}
+
+export function canEnterDerby(save: SaveState): boolean {
+  return !save.derby.active && save.derby.castsUsed === 0;
+}
+
+export function enterDerbyState(save: SaveState): boolean {
+  if (!canEnterDerby(save)) return false;
+  save.derby.active = true;
+  save.derby.castsUsed = 0;
+  save.derby.score = 0;
+  save.derby.rewardTier = 0;
+  save.derby.rewarded = false;
+  return true;
+}
+
+export interface DerbyDiveOutcome {
+  scored: number;
+  finished: boolean;
+  tier: number;
+}
+
+/** Score a finished dive while the derby is active; finalises on the last cast. */
+export function applyDerbyDive(save: SaveState, result: DiveResult): DerbyDiveOutcome | null {
+  const d = save.derby;
+  if (!d.active) return null;
+  const scored = getDerbyDiveScore(result);
+  d.score += scored;
+  d.castsUsed += 1;
+  let finished = false;
+  if (d.castsUsed >= DERBY_CASTS) {
+    finished = true;
+    d.active = false;
+    d.bestScore = Math.max(d.bestScore, d.score);
+    d.rewardTier = getDerbyTier(d.score);
+    if (d.rewardTier === 0) d.rewarded = true; // nothing to claim
+  }
+  return { scored, finished, tier: d.rewardTier };
+}
+
+export function canClaimDerby(save: SaveState): boolean {
+  const d = save.derby;
+  return !d.active && d.castsUsed >= DERBY_CASTS && d.rewardTier > 0 && !d.rewarded;
+}
+
+export function claimDerbyReward(save: SaveState): boolean {
+  if (!canClaimDerby(save)) return false;
+  const tier = getDerbyTierDef(save.derby.rewardTier);
+  if (!tier) return false;
+  save.pearls += tier.pearls;
+  save.totalPearlsEarned += tier.pearls;
+  if (tier.bait) save.bait = Math.min(MAX_BAIT_STOCK, save.bait + tier.bait);
+  if (tier.lure) save.lures[tier.lure] = (save.lures[tier.lure] ?? 0) + (tier.lureCount ?? 1);
+  save.derby.rewarded = true;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Achievements
+// ---------------------------------------------------------------------------
+
+/** Unlock every satisfied achievement not yet recorded; grant pearls and bobbers. Returns the new ones. */
+export function unlockAchievements(save: SaveState, now: number = Date.now()): AchievementDef[] {
+  const unlocked: AchievementDef[] = [];
+  for (const a of ACHIEVEMENTS) {
+    if (save.achievements[a.id]) continue;
+    if (!a.check(save)) continue;
+    save.achievements[a.id] = now;
+    if (a.pearls) {
+      save.pearls += a.pearls;
+      save.totalPearlsEarned += a.pearls;
+    }
+    if (a.unlockBobber && !save.ownedBobbers.includes(a.unlockBobber)) {
+      save.ownedBobbers.push(a.unlockBobber);
+    }
+    unlocked.push(a);
+  }
+  return unlocked;
+}
+
+// ---------------------------------------------------------------------------
+// Interactive decor
+// ---------------------------------------------------------------------------
+
+export const DECOR_COOLDOWN_SEC: Record<DecorTapEffect, number> = {
+  pearl: 45,
+  bloom: 60,
+  bubbles: 15,
+  sparkle: 15
+};
+
+export function getDecorEffect(kind: DecorKind): DecorTapEffect {
+  switch (kind) {
+    case 'pearl_clam':
+      return 'pearl';
+    case 'coral_fan':
+    case 'brain_coral':
+    case 'anemone':
+      return 'bloom';
+    case 'volcano':
+      return 'bubbles';
+    default:
+      return 'sparkle';
+  }
+}
+
+/** Value of the orb a pearl clam gives: a quarter of a minute of tank income, clamped 4..40. */
+export function getClamPearlValue(tankRatePerMin: number): number {
+  return Math.max(4, Math.min(40, Math.round(tankRatePerMin * 0.25)));
+}

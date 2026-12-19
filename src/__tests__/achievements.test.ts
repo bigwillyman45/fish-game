@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { ACHIEVEMENTS, ACHIEVEMENT_MAP, TITLE_MAP, getEquippedTitleName, isTitleUnlocked } from '../data/achievements';
+import { SPECIES } from '../data/catalog';
+import { JUNK_ITEMS } from '../data/fishing';
+import { discoverAll, freshSave } from './helpers';
+import type { SaveState } from '../types';
+
+type Case = { id: string; pass: (s: SaveState) => void };
+
+const cases: Case[] = [
+  { id: 'first_catch', pass: (s) => (s.stats.fishLanded = 1) },
+  { id: 'journeyman', pass: (s) => (s.skillRank = 1) },
+  { id: 'expert_angler', pass: (s) => (s.skillRank = 2) },
+  { id: 'artisan_angler', pass: (s) => (s.skillRank = 3) },
+  { id: 'old_salt', pass: (s) => (s.anglerSkill = 300) },
+  { id: 'zone_shallow', pass: (s) => discoverAll(s, 'shallow') },
+  { id: 'zone_kelp', pass: (s) => discoverAll(s, 'kelp') },
+  { id: 'zone_shipwreck', pass: (s) => discoverAll(s, 'shipwreck') },
+  { id: 'zone_trench', pass: (s) => discoverAll(s, 'trench') },
+  { id: 'mythic_hunter', pass: (s) => (s.stats.mythicsLanded = 1) },
+  { id: 'pearl_diver', pass: (s) => (s.stats.divePearls = 250) },
+  { id: 'junk_hoarder', pass: (s) => JUNK_ITEMS.forEach((j) => (s.junkCaught[j.id] = 1)) },
+  { id: 'named_rare_hunter', pass: (s) => (s.namedRares['old_barnaby'] = { count: 1, firstAt: 1 }) },
+  { id: 'one_that_got_away', pass: (s) => (s.stats.snapsWithMythic = 1) },
+  { id: 'derby_champion', pass: (s) => (s.derby.rewardTier = 3) },
+  { id: 'master_angler', pass: (s) => discoverAll(s) }
+];
+
+describe('achievements', () => {
+  it('has a fixture for every achievement', () => {
+    expect(cases.map((c) => c.id).sort()).toEqual(ACHIEVEMENTS.map((a) => a.id).sort());
+  });
+
+  for (const c of cases) {
+    it(`${c.id}: false on a fresh save, true when satisfied`, () => {
+      const def = ACHIEVEMENT_MAP[c.id];
+      const fresh = freshSave();
+      fresh.discoveries = {};
+      expect(def.check(fresh)).toBe(false);
+      const s = freshSave();
+      s.discoveries = {};
+      c.pass(s);
+      expect(def.check(s)).toBe(true);
+    });
+  }
+
+  it('zone achievements need every species of that zone', () => {
+    const s = freshSave();
+    s.discoveries = {};
+    discoverAll(s, 'shallow');
+    const first = SPECIES.find((x) => x.zone === 'shallow');
+    if (first) delete s.discoveries[first.id];
+    expect(ACHIEVEMENT_MAP['zone_shallow'].check(s)).toBe(false);
+  });
+
+  it('junk hoarder needs every kind', () => {
+    const s = freshSave();
+    JUNK_ITEMS.slice(1).forEach((j) => (s.junkCaught[j.id] = 3));
+    expect(ACHIEVEMENT_MAP['junk_hoarder'].check(s)).toBe(false);
+  });
+
+  it('titles map to unlock state', () => {
+    const s = freshSave();
+    expect(TITLE_MAP['old_salt'].title).toBe('Old Salt');
+    expect(isTitleUnlocked(s, 'old_salt')).toBe(false);
+    s.achievements['old_salt'] = 5;
+    expect(isTitleUnlocked(s, 'old_salt')).toBe(true);
+    expect(isTitleUnlocked(s, 'first_catch')).toBe(false);
+    expect(getEquippedTitleName('old_salt')).toBe('Old Salt');
+    expect(getEquippedTitleName('nope')).toBeNull();
+    expect(getEquippedTitleName(null)).toBeNull();
+  });
+});

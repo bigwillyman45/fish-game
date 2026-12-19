@@ -1,8 +1,12 @@
 import { audio } from '../audio';
 import {
   DECOR_MAP,
+  HUNGER_DRAIN_PER_SEC,
+  HUNGRY_THRESHOLD,
   SPECIES_MAP,
   THEME_MAP,
+  feedXpFor,
+  getBondPearlMultiplier,
   getDecorPearlMultiplier,
   getPlayerLevelPearlBonus
 } from '../data/catalog';
@@ -353,6 +357,9 @@ export class AquariumScene {
       return;
     }
 
+    // Interactive decor (after pearls and fish, before empty-tank feeding)
+    if (this.tryTapDecor(x, y, save)) return;
+
     // Clear fish selection and drop cozy food flakes!
     if (this.selectedUid) {
       this.selectedUid = null;
@@ -361,6 +368,85 @@ export class AquariumScene {
     if (y > this.topSafeY() - 24 && y < this.sandY()) {
       this.dropFoodAt(x, y);
     }
+  }
+
+  private tryTapDecor(x: number, y: number, save: SaveState): boolean {
+    const sandTop = this.sandY();
+    let best: DecorDef | null = null;
+    let bestDist = Infinity;
+    for (const id of save.activeDecor) {
+      const d = DECOR_MAP[id];
+      if (!d) continue;
+      const fx = d.defaultX * this.width;
+      const halfW = Math.max(30, 36 * d.scale);
+      const top = sandTop - 105 * d.scale;
+      if (Math.abs(x - fx) <= halfW && y >= top && y <= sandTop + 10) {
+        const dist = Math.abs(x - fx);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = d;
+        }
+      }
+    }
+    if (!best) return false;
+    const res = this.callbacks.onDecorTapped(best.id);
+    if (res && res.triggered) this.playDecorEffect(best, res);
+    return true;
+  }
+
+  private playDecorEffect(d: DecorDef, res: DecorTapResult): void {
+    const sandTop = this.sandY();
+    const fx = d.defaultX * this.width;
+    const midY = sandTop - 50 * d.scale;
+    const glow = d.glowColor ?? d.primaryColor;
+    const bubbles = (count: number, spread: number): void => {
+      for (let i = 0; i < count; i++) {
+        this.particles.push({
+          x: fx + (Math.random() - 0.5) * spread,
+          y: sandTop - 20 * d.scale - Math.random() * 30,
+          vx: (Math.random() - 0.5) * 16,
+          vy: -50 - Math.random() * 40,
+          size: 2.5 + Math.random() * 4.5,
+          color: '#e8ffff',
+          alpha: 0.6,
+          life: 1.6 + Math.random() * 1.0,
+          maxLife: 2.6,
+          kind: 'bubble'
+        });
+      }
+    };
+    if (res.effect === 'pearl') {
+      const value = Math.max(1, Math.round(res.pearlValue ?? 4));
+      this.spawnPearl(fx + 26, midY, value, value >= 20);
+      this.spawnSparkles(fx, midY, '#fff3b0', 10);
+      this.particles.push({
+        x: fx,
+        y: midY,
+        vx: 0,
+        vy: 0,
+        size: 8,
+        color: '#fff3b0',
+        alpha: 0.7,
+        life: 0.5,
+        maxLife: 0.5,
+        kind: 'ripple'
+      });
+      audio.playBubble(1.4);
+    } else if (res.effect === 'bloom') {
+      for (let i = 0; i < 4; i++) this.spawnHeart(fx + (Math.random() - 0.5) * 50, midY - Math.random() * 20);
+      this.spawnSparkles(fx, midY, glow, 12);
+      bubbles(6, 40);
+      audio.playBubble(1.2);
+    } else if (res.effect === 'bubbles') {
+      bubbles(14, 30);
+      this.spawnSparkles(fx, midY, '#e8ffff', 6);
+      audio.playBubble(0.9);
+    } else {
+      this.spawnSparkles(fx, midY, glow, 8);
+      bubbles(4, 30);
+      audio.playBubble(1.1);
+    }
+    if (res.message) this.spawnText(fx, midY - 36 * d.scale, res.message, '#ffffff');
   }
 
   clearSelection(): void {
@@ -486,16 +572,17 @@ export class AquariumScene {
         for (const s of this.swimmers) {
           const inst = fishMap.get(s.uid);
           const hunger = inst ? inst.hunger : s.hunger;
-          const isHungry = hunger < 35;
+          const isHungry = hunger < HUNGRY_THRESHOLD;
           // Hungry fish generate pearls at only 25% rate (0.5x cooldown speed * 0.5x value)
           s.pearlCooldown -= isHungry ? 0.5 : 1;
           if (s.pearlCooldown <= 0 && this.pearls.length < 14) {
             const sp = SPECIES_MAP[s.speciesId];
             if (sp) {
               const hungerValMult = isHungry ? 0.5 : 1;
+              const bondMult = inst ? getBondPearlMultiplier(inst) : 1;
               const val = Math.max(
                 isHungry ? 1 : 2,
-                Math.round(sp.pearlRate * 0.55 * pearlMult * hungerValMult)
+                Math.round(sp.pearlRate * 0.55 * pearlMult * hungerValMult * bondMult)
               );
               this.spawnPearl(s.x, s.y + 8, val, sp.rarity === 'rare' || sp.rarity === 'mythic');
               s.pearlCooldown = 26 + Math.random() * 14;
@@ -512,12 +599,12 @@ export class AquariumScene {
 
       const inst = fishMap.get(s.uid);
       if (inst) {
-        inst.hunger = Math.max(0, inst.hunger - 0.55 * dt);
+        inst.hunger = Math.max(0, inst.hunger - HUNGER_DRAIN_PER_SEC * dt);
         s.hunger = inst.hunger;
       } else {
-        s.hunger = Math.max(0, s.hunger - 0.55 * dt);
+        s.hunger = Math.max(0, s.hunger - HUNGER_DRAIN_PER_SEC * dt);
       }
-      const isHungry = s.hunger < 35;
+      const isHungry = s.hunger < HUNGRY_THRESHOLD;
 
       s.happyTimer = Math.max(0, s.happyTimer - dt);
       s.hungerTimer = Math.max(0, s.hungerTimer - dt);
@@ -612,7 +699,8 @@ export class AquariumScene {
         const fl = this.flakes[foodIdx];
         if (fl && Math.hypot(fl.x - s.x, fl.y - s.y) < sp.baseSize * s.sizeFactor * 0.95 + 8) {
           const wasHunger = inst ? inst.hunger : s.hunger;
-          const meaningfulMeal = wasHunger < 95;
+          const feedXp = feedXpFor(wasHunger);
+          const meaningfulMeal = feedXp > 0;
           this.flakes.splice(foodIdx, 1);
           const nextHunger = Math.min(100, wasHunger + 38);
           s.hunger = nextHunger;
@@ -622,10 +710,11 @@ export class AquariumScene {
           s.happyTimer = 2.0;
           this.spawnHeart(s.x, s.y - 20);
           this.spawnSparkles(s.x, s.y, '#ffe69e', 4);
-          this.callbacks.onFishFed(s.uid, 6);
+          if (feedXp > 0) this.callbacks.onFishFed(s.uid, feedXp);
           audio.playEat();
           if (meaningfulMeal && s.hungerTimer <= 0 && this.pearls.length < 16) {
-            const reward = Math.max(2, Math.round(sp.pearlRate * 0.45 * pearlMult));
+            const bondMult = inst ? getBondPearlMultiplier(inst) : 1;
+            const reward = Math.max(2, Math.round(sp.pearlRate * 0.45 * pearlMult * bondMult));
             this.spawnPearl(s.x, s.y + 4, reward, sp.rarity === 'mythic');
             s.hungerTimer = 12;
           }

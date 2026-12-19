@@ -10,7 +10,26 @@ import {
   getSteerMult,
   getZoneSpecies
 } from '../data/catalog';
-import type { DiveCatchItem, DivePhase, DiveResult, FishSpecies, Rarity, SaveState, ZoneId } from '../types';
+import {
+  DEFAULT_DIVE_MODIFIERS,
+  JUNK_MAP,
+  RARE_BY_ZONE,
+  applyLuckShift,
+  getJunkChance,
+  getNamedRareChance,
+  getZoneMastery,
+  rollJunk
+} from '../data/fishing';
+import type {
+  DiveCatchItem,
+  DiveModifiers,
+  DivePhase,
+  DiveResult,
+  FishSpecies,
+  Rarity,
+  SaveState,
+  ZoneId
+} from '../types';
 import { drawFish } from './fishRenderer';
 
 const PX_PER_METER = 32;
@@ -62,6 +81,26 @@ interface DiveHazard {
   radius: number;
   speed: number;
 }
+
+type PoolKind = 'bait_ball' | 'glowing_shoal' | 'sunken_cache' | 'cursed_pool';
+
+interface DivePool {
+  id: number;
+  kind: PoolKind;
+  x: number;
+  y: number;
+  radius: number;
+  phase: number;
+}
+
+const POOL_META: Record<PoolKind, { label: string; color: string; weight: number }> = {
+  bait_ball: { label: 'Bait Ball', color: '#9fe8ff', weight: 3 },
+  glowing_shoal: { label: 'Glowing Shoal', color: '#ffe97a', weight: 2 },
+  sunken_cache: { label: 'Sunken Cache', color: '#ffc46b', weight: 2 },
+  cursed_pool: { label: 'Cursed Pool', color: '#c779ff', weight: 1 }
+};
+
+const RARITY_ORDER: Record<Rarity, number> = { common: 0, uncommon: 1, rare: 2, mythic: 3 };
 
 interface DiveParticle {
   x: number;
@@ -167,6 +206,12 @@ export class DiveScene {
   private particles: DiveParticle[] = [];
   private walls: WallBump[] = [];
   private nextId = 1;
+  private pools: DivePool[] = [];
+
+  // Angler progression modifiers for this cast
+  private modifiers: DiveModifiers = DEFAULT_DIVE_MODIFIERS;
+  private mastery = 0;
+  private junkCatches: string[] = [];
 
   private catches: DiveCatchItem[] = [];
   private pearlsCollected = 0;
@@ -185,7 +230,7 @@ export class DiveScene {
     this.targetX = Math.min(this.width - 34, Math.max(34, this.targetX));
   }
 
-  start(zoneId: ZoneId, save: SaveState): void {
+  start(zoneId: ZoneId, save: SaveState, modifiers: DiveModifiers = DEFAULT_DIVE_MODIFIERS): void {
     this.zoneId = zoneId;
     this.phase = 'casting';
     this.time = 0;
@@ -199,8 +244,15 @@ export class DiveScene {
     this.keys.clear();
 
     const zone = ZONE_MAP[zoneId];
+    this.modifiers = modifiers;
+    this.mastery = getZoneMastery(modifiers.effectiveSkill, zone.requiredSkill);
+    this.junkCatches = [];
+    this.pools = [];
     this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
-    this.maxLineDepth = Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line));
+    this.maxLineDepth = Math.min(
+      zone.maxDepthMeters,
+      getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters
+    );
     this.maxLinePx = this.maxLineDepth * PX_PER_METER;
     this.hookCapacity = getHookCapacity(save.upgrades.hook);
     this.steerMult = getSteerMult(save.upgrades.weight);
@@ -215,7 +267,7 @@ export class DiveScene {
     this.steadyMaxCooldown = STEADY_ABILITY.cooldownSec;
     this.steadyCooldown = 0;
     this.steadyActiveSec = 0;
-    this.shieldMax = getIronLeaderCharges(save.level);
+    this.shieldMax = getIronLeaderCharges(save.level) + modifiers.shieldBonus;
     this.shieldCharges = this.shieldMax;
     this.shieldBlocksUsed = 0;
     this.invulnTimer = 0;
@@ -394,16 +446,27 @@ export class DiveScene {
     this.keys.delete(key.toLowerCase());
   }
 
-  private pickSpeciesForDepth(zoneDepthFrac: number): FishSpecies | null {
-    const list = getZoneSpecies(this.zoneId).filter((s) => zoneDepthFrac >= s.diveDepthMin);
+  private pickSpeciesForDepth(
+    zoneDepthFrac: number,
+    extraShift = 0,
+    onlyRarities?: Rarity[]
+  ): FishSpecies | null {
+    let list = getZoneSpecies(this.zoneId).filter((s) => zoneDepthFrac >= s.diveDepthMin);
+    if (onlyRarities) {
+      const filtered = list.filter((s) => onlyRarities.includes(s.rarity));
+      if (filtered.length > 0) list = filtered;
+    }
     if (list.length === 0) return null;
 
-    const weights: Record<Rarity, number> = {
-      common: Math.max(26, RARITY_META.common.weight - zoneDepthFrac * 26),
-      uncommon: RARITY_META.uncommon.weight + zoneDepthFrac * 10,
-      rare: RARITY_META.rare.weight + zoneDepthFrac * 12,
-      mythic: RARITY_META.mythic.weight + zoneDepthFrac * 6
-    };
+    const weights = applyLuckShift(
+      {
+        common: Math.max(26, RARITY_META.common.weight - zoneDepthFrac * 26),
+        uncommon: RARITY_META.uncommon.weight + zoneDepthFrac * 10,
+        rare: RARITY_META.rare.weight + zoneDepthFrac * 12,
+        mythic: RARITY_META.mythic.weight + zoneDepthFrac * 6
+      },
+      this.mastery + this.modifiers.luckLevels + extraShift
+    );
 
     let total = 0;
     const pool = list.map((s) => {
@@ -487,32 +550,12 @@ export class DiveScene {
       // Fair, high-contrast line-snapping hazards!
       const hazChance = Math.min(0.84, zone.hazardDensity * (0.65 + bandFrac * 0.45));
       if (y > 6.5 * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
-        let kind: 'jelly' | 'urchin' | 'barracuda' = 'jelly';
-        if (zone.hazardType === 'urchin') {
-          kind = Math.random() < 0.72 ? 'urchin' : 'jelly';
-        } else if (zone.hazardType === 'jelly_shark') {
-          kind = Math.random() < 0.46 ? 'barracuda' : Math.random() < 0.55 ? 'urchin' : 'jelly';
-        } else if (zone.hazardType === 'deep_mix') {
-          const roll = Math.random();
-          kind = roll < 0.42 ? 'barracuda' : roll < 0.74 ? 'urchin' : 'jelly';
-        }
-
-        const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
         const hx = 62 + Math.random() * Math.max(80, this.width - 124);
-        this.hazards.push({
-          id: this.nextId++,
-          kind,
-          x: hx,
-          baseX: hx,
-          y: y + (Math.random() - 0.5) * 44,
-          vx: kind === 'barracuda' ? facing * (95 + Math.random() * 45) : 0,
-          facing,
-          phase: Math.random() * Math.PI * 2,
-          radius: kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
-          speed: kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
-        });
+        this.spawnHazard(hx, y + (Math.random() - 0.5) * 44);
       }
     }
+
+    this.generatePools();
 
     // Guarantee enticing deeper silhouettes just below MAX LINE when line hasn't mastered this zone!
     if (this.maxLineDepth < zone.maxDepthMeters) {
@@ -540,6 +583,149 @@ export class DiveScene {
           bounceCooldown: 0
         });
       }
+    }
+  }
+
+  private spawnHazard(x: number, y: number): void {
+    const zone = ZONE_MAP[this.zoneId];
+    let kind: 'jelly' | 'urchin' | 'barracuda' = 'jelly';
+    if (zone.hazardType === 'urchin') {
+      kind = Math.random() < 0.72 ? 'urchin' : 'jelly';
+    } else if (zone.hazardType === 'jelly_shark') {
+      kind = Math.random() < 0.46 ? 'barracuda' : Math.random() < 0.55 ? 'urchin' : 'jelly';
+    } else if (zone.hazardType === 'deep_mix') {
+      const roll = Math.random();
+      kind = roll < 0.42 ? 'barracuda' : roll < 0.74 ? 'urchin' : 'jelly';
+    }
+    const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    this.hazards.push({
+      id: this.nextId++,
+      kind,
+      x,
+      baseX: x,
+      y,
+      vx: kind === 'barracuda' ? facing * (95 + Math.random() * 45) : 0,
+      facing,
+      phase: Math.random() * Math.PI * 2,
+      radius: kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
+      speed: kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
+    });
+  }
+
+  private spawnFishAt(sp: FishSpecies, x: number, y: number): void {
+    const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    this.fish.push({
+      id: this.nextId++,
+      species: sp,
+      sizeFactor: Math.round((0.88 + Math.random() * 0.34) * 100) / 100,
+      x: Math.min(this.width - 48, Math.max(48, x)),
+      y: Math.min(this.maxLinePx - 12, Math.max(4.5 * PX_PER_METER, y)),
+      vx: facing * (46 + Math.random() * 38) * sp.speed,
+      facing,
+      phase: Math.random() * Math.PI * 2,
+      isNew: !this.discoveredSet.has(sp.id),
+      shimmerPhase: Math.random() * Math.PI * 2,
+      bounceCooldown: 0
+    });
+  }
+
+  /** 1-2 interactive pools per dive, placed at reachable depths without overlapping. */
+  private generatePools(): void {
+    const count = Math.random() < 0.5 ? 1 : 2;
+    const radius = 36;
+    const minY = this.maxLinePx * 0.15;
+    const maxY = this.maxLinePx * 0.95;
+    if (maxY - minY < 60) return;
+    const kinds = Object.keys(POOL_META) as PoolKind[];
+    for (let n = 0; n < count; n++) {
+      let total = 0;
+      for (const k of kinds) total += POOL_META[k].weight;
+      let r = Math.random() * total;
+      let kind: PoolKind = kinds[0];
+      for (const k of kinds) {
+        r -= POOL_META[k].weight;
+        if (r <= 0) {
+          kind = k;
+          break;
+        }
+      }
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const x = 72 + Math.random() * Math.max(40, this.width - 144);
+        const y = minY + Math.random() * (maxY - minY);
+        const clearOfPools = this.pools.every((p) => Math.hypot(p.x - x, p.y - y) > 170);
+        const clearOfHazards = this.hazards.every((h) => Math.hypot(h.x - x, h.y - y) > h.radius + radius + 24);
+        if (!clearOfPools || !clearOfHazards) continue;
+        this.pools.push({ id: this.nextId++, kind, x, y, radius, phase: Math.random() * Math.PI * 2 });
+        break;
+      }
+    }
+  }
+
+  private consumePool(pool: DivePool): void {
+    const zone = ZONE_MAP[this.zoneId];
+    const frac = Math.min(1, pool.y / (zone.maxDepthMeters * PX_PER_METER));
+    const meta = POOL_META[pool.kind];
+    this.spawnBurst(pool.x, pool.y, meta.color, 14);
+    this.particles.push({
+      x: pool.x,
+      y: pool.y,
+      vx: 0,
+      vy: 0,
+      size: 16,
+      color: meta.color,
+      alpha: 0.9,
+      life: 0.5,
+      maxLife: 0.5,
+      kind: 'ring'
+    });
+    audio.playBubble(1.3);
+    const side = (): number => (Math.random() < 0.5 ? -1 : 1);
+
+    if (pool.kind === 'bait_ball') {
+      const n = 2 + (Math.random() < 0.5 ? 1 : 0);
+      for (let i = 0; i < n; i++) {
+        const sp = this.pickSpeciesForDepth(frac, 0, ['common', 'uncommon']);
+        if (sp) this.spawnFishAt(sp, pool.x + side() * (70 + Math.random() * 70), pool.y + (Math.random() - 0.3) * 90);
+      }
+      this.spawnText(pool.x, pool.y - 22, 'Bait ball! Fish scatter in', meta.color);
+    } else if (pool.kind === 'glowing_shoal') {
+      const n = 1 + (Math.random() < 0.5 ? 1 : 0);
+      for (let i = 0; i < n; i++) {
+        const sp = this.pickSpeciesForDepth(frac, 2);
+        if (sp) this.spawnFishAt(sp, pool.x + side() * (70 + Math.random() * 70), pool.y + 20 + Math.random() * 70);
+      }
+      // Lift a couple of nearby deeper fish toward better rarities
+      const deeper = this.fish
+        .filter((f) => f.y > pool.y + 40 && f.y < pool.y + 420)
+        .sort((a, b) => a.y - b.y)
+        .slice(0, 2);
+      for (const f of deeper) {
+        const sp = this.pickSpeciesForDepth(Math.min(1, f.y / (zone.maxDepthMeters * PX_PER_METER)), 2);
+        if (sp && RARITY_ORDER[sp.rarity] > RARITY_ORDER[f.species.rarity]) {
+          f.species = sp;
+          f.isNew = !this.discoveredSet.has(sp.id);
+        }
+      }
+      this.spawnText(pool.x, pool.y - 22, 'Glowing shoal! Better fish below', meta.color);
+    } else if (pool.kind === 'sunken_cache') {
+      const base = 4 + Math.floor(Math.random() * 5);
+      const gained = Math.max(
+        1,
+        Math.round(base * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult)
+      );
+      this.pearlsCollected += gained;
+      audio.playPearl(4);
+      this.spawnBurst(pool.x, pool.y, '#ffe37a', 10);
+      this.spawnText(pool.x, pool.y - 22, `Sunken cache! +${gained}`, '#ffe37a');
+    } else {
+      const sp = this.pickSpeciesForDepth(1, 5, ['mythic']) ?? this.pickSpeciesForDepth(1, 5, ['rare']);
+      if (sp) this.spawnFishAt(sp, pool.x + side() * (80 + Math.random() * 40), pool.y + 30 + Math.random() * 40);
+      const hz = 1 + (Math.random() < 0.5 ? 1 : 0);
+      for (let i = 0; i < hz; i++) {
+        const hx = Math.min(this.width - 62, Math.max(62, pool.x + side() * (95 + Math.random() * 60)));
+        this.spawnHazard(hx, pool.y + (Math.random() - 0.5) * 120);
+      }
+      this.spawnText(pool.x, pool.y - 22, 'Cursed pool! Danger and a rare fish', meta.color);
     }
   }
 
@@ -571,7 +757,16 @@ export class DiveScene {
     this.spawnText(this.hookX, this.hookY - 22, 'LINE SNAPPED!', '#ff96a8');
   }
 
-  private attachFish(f: DiveFish): void {
+  private attachFish(source: DiveFish): void {
+    const f = { ...source };
+    let namedRare = false;
+    const rare = RARE_BY_ZONE[this.zoneId];
+    if (rare && Math.random() < getNamedRareChance(this.mastery)) {
+      namedRare = true;
+      f.species = rare;
+      f.sizeFactor = Math.round((1 + Math.random() * 0.15) * 100) / 100;
+      f.isNew = !this.discoveredSet.has(rare.id);
+    }
     const idx = this.attached.length;
     const angle = (idx % 2 === 0 ? -1 : 1) * (0.28 + idx * 0.08);
     this.attached.push({
@@ -601,12 +796,27 @@ export class DiveScene {
       f.isNew ? '#ffe985' : RARITY_META[f.species.rarity].color,
       f.species.rarity === 'mythic' ? 16 : 9
     );
+    if (namedRare) {
+      this.spawnBurst(f.x, f.y, '#ffb6ff', 22);
+      this.spawnText(f.x, f.y - 34, `NAMED RARE! ${f.species.name}`, '#ff9cf5');
+    }
     this.spawnText(
       f.x,
       f.y - 16,
       f.isNew ? `NEW! ${f.species.name} (+${xpEarned}xp)` : `${f.species.name} (+${xpEarned}xp)`,
       f.isNew ? '#ffe87a' : '#ffffff'
     );
+  }
+
+  /** Roll junk for a fish that is about to be hooked. Returns true when junk replaced the fish. */
+  private tryHookJunk(f: DiveFish): boolean {
+    if (Math.random() >= getJunkChance(this.mastery)) return false;
+    const junk = rollJunk();
+    this.junkCatches.push(junk.id);
+    this.spawnBurst(f.x, f.y, '#cfe3ea', 7);
+    this.spawnText(this.hookX, this.hookY - 18, `${JUNK_MAP[junk.id]?.name ?? 'Junk'}!`, '#d6e4e8');
+    audio.playBubble(0.4);
+    return true;
   }
 
   update(dt: number): void {
@@ -668,7 +878,9 @@ export class DiveScene {
           snapped: true,
           snapReason: this.snapReason,
           reachedBottom: this.reachedBottom,
-          shieldBlocksUsed: this.shieldBlocksUsed
+          shieldBlocksUsed: this.shieldBlocksUsed,
+          junkCatches: [...this.junkCatches],
+          snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic')
         });
       }
       return;
@@ -773,7 +985,9 @@ export class DiveScene {
         this.spawnSplash(this.hookX, 0, 14);
         const zone = ZONE_MAP[this.zoneId];
         const bonusPearls = this.catches.length > 0
-          ? Math.round((this.reachedBottom ? 8 : 3) * zone.pearlMultiplier * this.pearlBonusMult)
+          ? Math.round(
+              (this.reachedBottom ? 8 : 3) * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult
+            )
           : 0;
         const catchXp = this.catches.reduce((sum, c) => sum + c.xpEarned, 0);
         const depthBonusXp = Math.round(this.maxDepthReached * 0.6);
@@ -788,7 +1002,9 @@ export class DiveScene {
           catches: this.catches,
           snapped: false,
           reachedBottom: this.reachedBottom,
-          shieldBlocksUsed: this.shieldBlocksUsed
+          shieldBlocksUsed: this.shieldBlocksUsed,
+          junkCatches: [...this.junkCatches],
+          snappedWithMythic: false
         });
         return;
       }
@@ -889,7 +1105,7 @@ export class DiveScene {
       for (let i = this.hazards.length - 1; i >= 0; i--) {
         const hz = this.hazards[i];
         const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
-        if (d < hz.radius + hookR - 2) {
+        if (d < (hz.radius + hookR - 2) * this.modifiers.hazardRadiusMult) {
           if (this.shieldCharges > 0) {
             this.shieldCharges -= 1;
             this.shieldBlocksUsed += 1;
@@ -931,13 +1147,22 @@ export class DiveScene {
     // 2. Pearls (tight crisp pickup)
     for (let i = this.pearls.length - 1; i >= 0; i--) {
       const p = this.pearls[i];
-      if (Math.hypot(p.x - this.hookX, p.y - this.hookY) < p.radius + hookR + 6) {
-        const gained = Math.max(1, Math.round(p.value * this.pearlBonusMult));
+      if (Math.hypot(p.x - this.hookX, p.y - this.hookY) < (p.radius + hookR + 6) * this.modifiers.pearlRadiusMult) {
+        const gained = Math.max(1, Math.round(p.value * this.pearlBonusMult * this.modifiers.pearlMult));
         this.pearlsCollected += gained;
         audio.playPearl(p.kind === 'gold_pearl' ? 4 : 1);
         this.spawnBurst(p.x, p.y, p.kind === 'gold_pearl' ? '#ffe37a' : '#e0faff', 6);
         this.spawnText(p.x, p.y - 10, `+${gained}`, p.kind === 'gold_pearl' ? '#ffe37a' : '#ffffff');
         this.pearls.splice(i, 1);
+      }
+    }
+
+    // 2b. Pools: consumed when the hook passes through them
+    for (let i = this.pools.length - 1; i >= 0; i--) {
+      const pool = this.pools[i];
+      if (Math.hypot(pool.x - this.hookX, pool.y - this.hookY) < pool.radius + hookR) {
+        this.pools.splice(i, 1);
+        this.consumePool(pool);
       }
     }
 
@@ -951,6 +1176,10 @@ export class DiveScene {
       if (this.phase === 'descending') {
         // Snagging a fish on the way down hooks it and starts reeling up!
         if (this.hookY > 3.2 * PX_PER_METER) {
+          if (this.tryHookJunk(f)) {
+            this.fish.splice(i, 1);
+            continue;
+          }
           this.attachFish(f);
           this.fish.splice(i, 1);
           this.beginReeling(false);
@@ -958,6 +1187,10 @@ export class DiveScene {
         }
       } else if (this.phase === 'reeling') {
         if (this.catches.length < this.hookCapacity) {
+          if (this.tryHookJunk(f)) {
+            this.fish.splice(i, 1);
+            continue;
+          }
           this.attachFish(f);
           this.fish.splice(i, 1);
         } else if (f.bounceCooldown <= 0) {
@@ -1186,6 +1419,13 @@ export class DiveScene {
       ctx.restore();
     }
 
+    // 6b. Pools (glowing rings + short labels)
+    for (const pool of this.pools) {
+      const sy = pool.y - this.cameraY;
+      if (sy < -80 || sy > h + 80) continue;
+      this.drawPool(ctx, pool, sy);
+    }
+
     // 7. Swimming fish (fish below MAX LINE tease as mysterious glowing shadows!)
     for (const f of this.fish) {
       const sy = f.y - this.cameraY;
@@ -1398,6 +1638,39 @@ export class DiveScene {
     ctx.quadraticCurveTo(bx + 54, surfaceSY - 110 - castFlex * 0.3, tipX, tipY);
     ctx.stroke();
 
+    ctx.restore();
+  }
+
+  private drawPool(ctx: CanvasRenderingContext2D, pool: DivePool, sy: number): void {
+    const meta = POOL_META[pool.kind];
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 3 + pool.phase);
+    ctx.save();
+    const g = ctx.createRadialGradient(pool.x, sy, 4, pool.x, sy, pool.radius * 1.5);
+    g.addColorStop(0, 'rgba(255,255,255,0.28)');
+    g.addColorStop(0.6, meta.color + '55');
+    g.addColorStop(1, meta.color + '00');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(pool.x, sy, pool.radius * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2.5;
+    ctx.globalAlpha = 0.65 + pulse * 0.3;
+    ctx.beginPath();
+    ctx.arc(pool.x, sy, pool.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.35 * (1 - pulse);
+    ctx.beginPath();
+    ctx.arc(pool.x, sy, pool.radius + 6 + pulse * 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.font = '700 11px Fredoka, Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(6, 24, 40, 0.85)';
+    ctx.strokeText(meta.label, pool.x, sy + pool.radius + 16);
+    ctx.fillStyle = meta.color;
+    ctx.fillText(meta.label, pool.x, sy + pool.radius + 16);
     ctx.restore();
   }
 
