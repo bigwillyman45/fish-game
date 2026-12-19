@@ -185,6 +185,19 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     id: 'whopper_hunter', name: 'Whopper Hunter', description: 'Land Whoppers of five species.',
     pearls: 100, rewardText: '+100 pearls',
     check: save => Object.keys(save.discoveries).filter(id => isWhopper(save.discoveries, id)).length >= 5
+  },
+  {
+    id: 'museum_curator', name: 'Harbor Curator', description: 'Earn 1800 Harbor Museum fame.',
+    pearls: 150, rewardText: '+150 pearls · Title: Harbor Curator', title: 'Harbor Curator',
+    check: save => (save.museumFame ?? 0) >= 1800
+  },
+  {
+    id: 'festival_friend', name: 'Festival Friend', description: 'Land 3 Tide Festival species.',
+    pearls: 80, rewardText: '+80 pearls', check: save => (save.stats.festivalCatches ?? 0) >= 3
+  },
+  {
+    id: 'night_owl', name: 'Night Owl', description: 'Finish a dive under the Full Moon.',
+    pearls: 60, rewardText: '+60 pearls', check: save => (save.stats.fullMoonDives ?? 0) >= 1
   }
 ];
 

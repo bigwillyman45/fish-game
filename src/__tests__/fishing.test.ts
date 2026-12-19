@@ -1,4 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Pin the moon and festival to a neutral "no effect" state so legacy modifier maths stays date-independent.
+vi.mock('../data/ocean', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../data/ocean')>();
+  return {
+    ...actual,
+    getMoonPhase: () => ({ ...actual.MOON_MAP.waxing_crescent, pearlMult: 1 }),
+    getWeekFestival: () => ({ ...actual.FESTIVALS[0], id: 'none' as never })
+  };
+});
+
 import { RARITY_META, ZONES } from '../data/catalog';
 import {
   DAILY_QUEST_LIST,

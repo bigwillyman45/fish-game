@@ -1,4 +1,5 @@
 import { audio } from '../audio';
+import { FESTIVAL_MAP, FESTIVAL_SPECIES_CHANCE, FESTIVAL_SPECIES_MAP, getWeekFestival } from '../data/ocean';
 import {
   ABILITIES,
   RARITY_META,
@@ -342,7 +343,7 @@ export class DiveScene {
     this.walls = [];
     this.catches = [];
     this.pearlsCollected = 0;
-    this.discoveredSet = new Set(Object.keys(save.discoveries));
+    this.discoveredSet = new Set([...Object.keys(save.discoveries), ...Object.keys(save.festivalCatches ?? {})]);
 
     // Leviathan: 18% chance (or forced), never in the Endless Deep Dive.
     this.bossDef = null;
@@ -853,11 +854,21 @@ export class DiveScene {
     const f = { ...source };
     let namedRare = false;
     const rare = RARE_BY_ZONE[this.zoneId];
-    if (rare && Math.random() < getNamedRareChance(this.mastery)) {
+    if (rare && Math.random() < Math.min(0.05, getNamedRareChance(this.mastery) + (this.modifiers.namedRareBonus ?? 0))) {
       namedRare = true;
       f.species = rare;
       f.sizeFactor = Math.round((1 + Math.random() * 0.15) * 100) / 100;
       f.isNew = !this.discoveredSet.has(rare.id);
+    }
+    let festival = false;
+    if (!namedRare && Math.random() < FESTIVAL_SPECIES_CHANCE) {
+      const fsp = FESTIVAL_SPECIES_MAP[FESTIVAL_MAP[getWeekFestival().id]?.speciesId ?? ''];
+      if (fsp) {
+        festival = true;
+        f.species = fsp;
+        f.sizeFactor = Math.round((0.9 + Math.random() * 0.25) * 100) / 100;
+        f.isNew = !this.discoveredSet.has(fsp.id);
+      }
     }
     const idx = this.attached.length;
     const angle = (idx % 2 === 0 ? -1 : 1) * (0.28 + idx * 0.08);
@@ -892,6 +903,10 @@ export class DiveScene {
       this.spawnBurst(f.x, f.y, '#ffb6ff', 22);
       this.spawnText(f.x, f.y - 34, `NAMED RARE! ${f.species.name}`, '#ff9cf5');
     }
+    if (festival) {
+      this.spawnBurst(f.x, f.y, '#9fe8ff', 18);
+      this.spawnText(f.x, f.y - 34, `FESTIVAL! ${f.species.name}`, '#9fe8ff');
+    }
     this.spawnText(
       f.x,
       f.y - 16,
@@ -902,7 +917,7 @@ export class DiveScene {
 
   /** Roll junk for a fish that is about to be hooked. Returns true when junk replaced the fish. */
   private tryHookJunk(f: DiveFish): boolean {
-    if (Math.random() >= getJunkChance(this.mastery)) return false;
+    if (Math.random() >= getJunkChance(this.mastery) * (this.modifiers.junkChanceMult ?? 1)) return false;
     const junk = rollJunk();
     this.junkCatches.push(junk.id);
     this.spawnBurst(f.x, f.y, '#cfe3ea', 7);

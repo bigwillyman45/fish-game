@@ -4,6 +4,16 @@ vi.mock('../audio', () => ({
   audio: new Proxy({}, { get: () => () => undefined })
 }));
 
+// Pin the moon and festival to a neutral "no effect" state so legacy modifier maths stays date-independent.
+vi.mock('../data/ocean', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../data/ocean')>();
+  return {
+    ...actual,
+    getMoonPhase: () => ({ ...actual.MOON_MAP.waxing_crescent, pearlMult: 1 }),
+    getWeekFestival: () => ({ ...actual.FESTIVALS[0], id: 'none' as never })
+  };
+});
+
 import {
   LINE_DEPTH_TABLE,
   RARITY_META,

@@ -20,6 +20,7 @@ import {
 import { CRAFT_MAP, craftRecipe, getCraftCheck } from './data/crafting';
 import { ACCESSORY_MAP, DYE_MAP } from './data/customization';
 import { LEVIATHAN_MAP, type LeviathanDef } from './data/leviathans';
+import { MUSEUM_MILESTONES, canClaimMuseumMilestone, getDonatePearls, isFestivalSpeciesId, type MuseumMilestone } from './data/ocean';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { DecorKind, DecorTapEffect, DiveResult, FishInstance, Rarity, SaveState } from './types';
 
@@ -105,6 +106,13 @@ export function recordLandedCatches(save: SaveState, result: DiveResult, now: nu
   const kept = result.pearlsCollected + result.bonusPearls;
   save.stats.divePearls += kept;
   for (const item of result.catches) {
+    if (isFestivalSpeciesId(item.speciesId)) {
+      // Festival species are temporary: tracked in festivalCatches, never in the Field Guide.
+      save.festivalCatches[item.speciesId] = (save.festivalCatches[item.speciesId] ?? 0) + 1;
+      save.stats.festivalCatches += 1;
+      save.stats.fishLanded += 1;
+      continue;
+    }
     const existing = save.discoveries[item.speciesId];
     if (!existing) {
       save.discoveries[item.speciesId] = { count: 1, bestSize: item.sizeFactor, firstCaughtAt: now };
@@ -404,4 +412,51 @@ export function canCraft(save: SaveState, recipeId: string): boolean {
 export function craftTackle(save: SaveState, recipeId: string): string | null {
   if (!CRAFT_MAP[recipeId]) return null;
   return craftRecipe(save, recipeId);
+}
+
+// ---------------------------------------------------------------------------
+// Harbor Museum (Drop 3)
+// ---------------------------------------------------------------------------
+
+export interface DonateResult {
+  name: string;
+  pearls: number;
+  fame: number;
+}
+
+/** True when donating/selling would leave the player without any fish. */
+export function isLastFish(save: SaveState): boolean {
+  return save.tankFish.length + save.storedFish.length <= 1;
+}
+
+/** Donate a fish: removes it, pays 60% of sell value, adds full sell value as fame. Null if refused. */
+export function donateFishToMuseum(save: SaveState, uid: string): DonateResult | null {
+  if (isLastFish(save)) return null;
+  const fish = findFishByUid(save, uid);
+  if (!fish) return null;
+  const sp = SPECIES_MAP[fish.speciesId];
+  if (!sp) return null;
+  const pearls = getDonatePearls(sp.sellValue);
+  const fame = sp.sellValue;
+  save.tankFish = save.tankFish.filter((f) => f.uid !== uid);
+  save.storedFish = save.storedFish.filter((f) => f.uid !== uid);
+  save.pearls += pearls;
+  save.totalPearlsEarned += pearls;
+  save.museumFame += fame;
+  save.museumDonated[sp.id] = (save.museumDonated[sp.id] ?? 0) + 1;
+  save.stats.fishDonated += 1;
+  return { name: sp.name, pearls, fame };
+}
+
+/** Claim a reached museum milestone. Returns the milestone or null when not claimable. */
+export function claimMuseumMilestone(save: SaveState, index: number): MuseumMilestone | null {
+  if (!canClaimMuseumMilestone(save, index)) return null;
+  const m = MUSEUM_MILESTONES[index];
+  save.museumClaimed.push(index);
+  save.museumClaimed.sort((a, b) => a - b);
+  if (m.pearls) {
+    save.pearls += m.pearls;
+    save.totalPearlsEarned += m.pearls;
+  }
+  return m;
 }

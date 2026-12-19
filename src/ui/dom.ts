@@ -38,6 +38,10 @@ import {
   breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
 } from '../data/hatchery';
+import {
+  FESTIVALS, FESTIVAL_MAP, FESTIVAL_SPECIES_MAP, MOON_MAP, MUSEUM_MILESTONES,
+  canClaimMuseumMilestone, describeMoon, formatMasteryStars, getDonatePearls, getMoonPhase, getWeekFestival
+} from '../data/ocean';
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
@@ -71,6 +75,8 @@ export interface UIActions {
   onStartBreeding(): void;
   onHatchEgg(): void;
   onClaimVisitor(): void;
+  onDonateFish: (uid: string) => void;
+  onClaimMuseum: (index: number) => void;
   onRenameFish: (uid: string, nickname: string) => void;
   onCustomizeFish: (uid: string) => void;
   onSetFishDye: (uid: string, id: DyeId) => void;
@@ -368,6 +374,10 @@ export class GameUI {
       photo: this.photoMode,
       daily: save.daily,
       derby: save.derby,
+      ocean: [
+        hud.moonPhase, hud.festivalId, save.festivalCatches,
+        activeSheet === 'guide' || activeSheet === 'shop' ? [save.museumFame, save.museumClaimed, save.museumDonated] : null
+      ],
       skill: [save.anglerSkill, save.skillRank, hud.titleName],
       gear: [save.lures, save.selectedLure, save.ownedBobbers, save.equippedBobber],
       d1: [save.trophies, save.crafted, save.endlessBest, save.leviathansDefeated],
@@ -668,6 +678,14 @@ export class GameUI {
           ${hud.anglerSkill >= hud.skillCap && getTrainSkillState(save).canTrain ? '<span class="skill-train-hint">Train!</span>' : ''}
         </button>
         ${hud.titleName ? `<span class="equipped-title">${escapeHtml(hud.titleName)}</span>` : ''}
+      </div>
+      <div class="hud-row ocean-row">
+        <span class="ocean-pill" id="moon-pill" title="${escapeHtml(`${MOON_MAP[hud.moonPhase].name}: ${describeMoon(MOON_MAP[hud.moonPhase])}`)}">
+          <span>${MOON_MAP[hud.moonPhase].icon}</span><span>${MOON_MAP[hud.moonPhase].name}</span>
+        </span>
+        <span class="ocean-pill" id="festival-pill" title="${escapeHtml(`${FESTIVAL_MAP[hud.festivalId].name}: ${FESTIVAL_MAP[hud.festivalId].boon}. Temporary species: ${FESTIVAL_SPECIES_MAP[FESTIVAL_MAP[hud.festivalId].speciesId].name}`)}">
+          <span>${FESTIVAL_MAP[hud.festivalId].icon}</span><span>${FESTIVAL_MAP[hud.festivalId].shortName}</span>
+        </span>
       </div>
       <div class="resource-row">
         <div class="res-pill" title="Pearls">
@@ -1203,6 +1221,14 @@ export class GameUI {
         : `${rank.name} rank mastered - skill cap ${rank.cap}.`}</div>`);
     if (next) this.action(trainer, `Train ${next.name} - ${next.cost} pearls`, () => this.actions.onTrainSkill(), !canTrain);
 
+    const moon = MOON_MAP[getMoonPhase().id];
+    const fest = FESTIVAL_MAP[getWeekFestival().id];
+    const festCaught = save.festivalCatches[fest.speciesId] ?? 0;
+    this.entry(body, `Tonight · ${moon.icon} ${moon.name} · ${fest.icon} ${fest.name}`, `
+      ${moon.icon} ${escapeHtml(describeMoon(moon))}<br>
+      ${fest.icon} ${escapeHtml(fest.boon)}<br>
+      <div class="rank-note">Festival catch: ${escapeHtml(FESTIVAL_SPECIES_MAP[fest.speciesId].name)} ×${festCaught} · all festival fish ×${Object.values(save.festivalCatches).reduce((a, b) => a + b, 0)}</div>`);
+
     const daily = save.daily;
     const q = getDailyQuest(daily);
     const quest = this.entry(body, `Dock Daily · ${q.title}`, `
@@ -1276,6 +1302,41 @@ export class GameUI {
     }
   }
 
+  private fillLivingOcean(body: HTMLElement, save: SaveState): void {
+    const moon = MOON_MAP[getMoonPhase().id];
+    const current = FESTIVAL_MAP[getWeekFestival().id];
+    this.section(body, 'Living Ocean');
+    this.entry(body, `${moon.icon} ${moon.name}`, escapeHtml(describeMoon(moon)));
+    this.entry(body, `${current.icon} ${current.name} (this week)`,
+      `${escapeHtml(current.boon)}<br>6% of hooked fish may be the week's festival species.`);
+    for (const f of FESTIVALS) {
+      const sp = FESTIVAL_SPECIES_MAP[f.speciesId];
+      const n = save.festivalCatches[sp.id] ?? 0;
+      this.entry(body, `${f.icon} ${escapeHtml(sp.name)} · ${n > 0 ? `Caught ×${n}` : 'Not caught'}`,
+        `${escapeHtml(f.name)} festival species · ${escapeHtml(sp.note)}`, n === 0);
+    }
+  }
+
+  private fillMuseum(body: HTMLElement, save: SaveState): void {
+    const donatedSpecies = Object.keys(save.museumDonated).length;
+    const donatedTotal = Object.values(save.museumDonated).reduce((a, b) => a + b, 0);
+    const nextM = MUSEUM_MILESTONES.find((m) => !save.museumClaimed.includes(m.index));
+    this.section(body, 'Harbor Museum');
+    this.entry(body, `Fame ${save.museumFame}`,
+      `${donatedTotal} fish donated · ${donatedSpecies} species<br>${nextM
+        ? `Next reward at ${nextM.fame} fame${meter(Math.min(save.museumFame, nextM.fame), nextM.fame)}`
+        : 'All milestones claimed.'}
+      <div class="rank-note">Donate fish from My Fish: you get 60% of the sell value in pearls and the full value as fame.</div>`);
+    for (const m of MUSEUM_MILESTONES) {
+      const claimed = save.museumClaimed.includes(m.index);
+      const reached = save.museumFame >= m.fame;
+      const card = this.entry(body, `${m.fame} fame · ${claimed ? 'Claimed' : reached ? 'Ready' : 'Locked'}`,
+        escapeHtml(m.rewardText), !claimed && !reached);
+      this.action(card, claimed ? 'Claimed' : 'Claim', () => this.actions.onClaimMuseum(m.index),
+        claimed || !canClaimMuseumMilestone(save, m.index));
+    }
+  }
+
   private fillTideLog(body: HTMLElement, save: SaveState): void {
     const earned = ACHIEVEMENTS.filter(a => save.achievements[a.id] != null).length;
     this.section(body, `Tide Log · Achievements & Titles (${earned}/${ACHIEVEMENTS.length})`);
@@ -1343,7 +1404,7 @@ export class GameUI {
             <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
             <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
             <div class="fish-card-name">${sp.name}</div>
-            <div class="fish-card-note">${'★'.repeat(getMasteryStars(entry.count))} · Best ${entry.bestSize.toFixed(2)}× ${isWhopper(save.discoveries, sp.id) ? '♛ Whopper' : ''}</div>
+            <div class="fish-card-note">${formatMasteryStars(getMasteryStars(entry.count))} ×${entry.count} · Best ${entry.bestSize.toFixed(2)}× ${isWhopper(save.discoveries, sp.id) ? '♛ Whopper' : ''}</div>
             <div class="fish-card-note">${sp.note}</div>
             <div class="fish-card-note" style="color:var(--accent-aqua);font-weight:700;">Caught ×${entry.count} · +${sp.pearlRate}/m · ${sp.xpValue} XP</div>
           `;
@@ -1390,6 +1451,8 @@ export class GameUI {
       );
     }
 
+    this.fillLivingOcean(body, save);
+    this.fillMuseum(body, save);
     this.fillTideLog(body, save);
     panel.appendChild(body);
   }
@@ -1774,6 +1837,8 @@ export class GameUI {
             <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
             <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
               ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
+            <button type="button" class="btn btn-ghost" data-act="donate" ${canRelease ? '' : 'disabled'}
+              title="Donate to the Harbor Museum: +${getDonatePearls(sp.sellValue)} pearls, +${sp.sellValue} fame">Donate</button>
           </div>
           <div class="nick-row">
             <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${sp.name}" data-nick-input="${uid}">
@@ -1801,6 +1866,11 @@ export class GameUI {
           this.confirmReleaseUid = null;
           if (stored) this.actions.onMoveFishToTank(f.uid);
           else this.actions.onMoveFishToStorage(f.uid);
+        });
+        card.querySelector('[data-act="donate"]')?.addEventListener('click', () => {
+          this.confirmReset = false;
+          this.confirmReleaseUid = null;
+          this.actions.onDonateFish(f.uid);
         });
         card.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
           this.confirmReset = false;

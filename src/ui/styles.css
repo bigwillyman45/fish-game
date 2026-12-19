@@ -1072,3 +1072,25 @@ div.swatch-face { cursor: default; }
 .boss-landed { background: rgba(255, 211, 106, 0.18); border: 1px solid rgba(255, 211, 106, 0.55); color: #ffe9a8; }
 .endless-score { background: rgba(110, 160, 255, 0.16); border: 1px solid rgba(140, 180, 255, 0.45); color: #d6e4ff; }
 .endless-card { border: 1px dashed rgba(190, 220, 255, 0.45); background: linear-gradient(135deg, #1a2f66cc, #070a24f2); }
+
+/* Living Ocean (Drop 3) */
+.ocean-row { flex-wrap: wrap; gap: 4px; }
+.ocean-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  border-radius: 22px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  color: var(--text-main);
+  font: 600 11px var(--font-display);
+  padding: 4px 9px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+#festival-pill { color: var(--accent-aqua); }
+@media (max-width: 400px) {
+  .ocean-pill { font-size: 10px; padding: 3px 7px; }
+}
+.fish-actions .btn[data-act="donate"] { font-size: 11px; }
