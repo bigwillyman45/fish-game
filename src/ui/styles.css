@@ -935,6 +935,14 @@ body {
 .sheet-body > * { flex-shrink: 0; }
 .tabs-5 { grid-template-columns: 1.2fr .8fr 1fr .9fr 1.1fr; gap: 2px; }
 .tabs-5 .tab-btn { font-size: 12px; padding: 10px 1px; }
+.visitor-card { background: linear-gradient(120deg, #16465a, #243867); }
+.hatchery-card { background: linear-gradient(120deg, #263763, #473669); }
+.egg-progress { display: block; width: 100%; height: 10px; margin: 8px 0; accent-color: #ffcf84; }
+.morph-list { max-height: 42vh; overflow-y: auto; padding: 4px; }
+.morph-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-bottom: 8px; font-size: 12px; }
+.morph-row strong { grid-column: 1 / -1; }
+.morph-chip { text-align: center; padding: 4px 0; border-radius: 8px; background: #092940; color: #aac7dc; font-size: clamp(9px, 2.7vw, 12px); }
+.morph-chip.found { background: #246761; color: #d3fff3; }
 .log-card { flex-wrap: wrap; gap: 7px; }
 .log-card .card-title, .log-card .card-desc { width: 100%; }
 .log-card .card-desc { line-height: 1.45; }

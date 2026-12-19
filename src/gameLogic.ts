@@ -270,6 +270,7 @@ export function unlockAchievements(save: SaveState, now: number = Date.now()): A
 // ---------------------------------------------------------------------------
 
 export const DECOR_COOLDOWN_SEC: Record<DecorTapEffect, number> = {
+  tune: 20,
   pearl: 45,
   bloom: 60,
   bubbles: 15,
@@ -280,6 +281,8 @@ export function getDecorEffect(kind: DecorKind): DecorTapEffect {
   switch (kind) {
     case 'pearl_clam':
       return 'pearl';
+    case 'shell': return 'tune';
+    case 'carousel':
     case 'coral_fan':
     case 'brain_coral':
     case 'anemone':

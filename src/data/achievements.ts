@@ -1,3 +1,4 @@
+import { isWhopper, morphCount } from './hatchery';
 import { SPECIES, ZONES, getZoneSpecies } from './catalog';
 import { JUNK_ITEMS, MAX_ANGLER_SKILL } from './fishing';
 import type { BobberId, SaveState, ZoneId } from '../types';
@@ -170,6 +171,20 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     pearls: 500,
     title: 'Master Angler',
     check: (save) => SPECIES.every((s) => !!save.discoveries[s.id])
+  },
+  {
+    id: 'first_hatch', name: 'First Hatch', description: 'Hatch an egg.',
+    pearls: 50, rewardText: '+50 pearls', check: save => save.stats.eggsHatched >= 1
+  },
+  {
+    id: 'morph_collector', name: 'Morph Collector', description: 'Discover 12 species and morph combinations.',
+    pearls: 150, rewardText: '+150 pearls · Title: Morph Artist', title: 'Morph Artist',
+    check: save => morphCount(save) >= 12
+  },
+  {
+    id: 'whopper_hunter', name: 'Whopper Hunter', description: 'Land Whoppers of five species.',
+    pearls: 100, rewardText: '+100 pearls',
+    check: save => Object.keys(save.discoveries).filter(id => isWhopper(save.discoveries, id)).length >= 5
   }
 ];
 

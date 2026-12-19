@@ -11,6 +11,7 @@ import {
   getPlayerLevelPearlBonus
 } from '../data/catalog';
 import type { DecorDef, DecorTapResult, FishInstance, SaveState } from '../types';
+import { fishPearlBonus, type MorphId } from '../data/hatchery';
 import { getDyedSpecies } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
 import { drawFish } from './fishRenderer';
@@ -19,6 +20,7 @@ interface SwimFish {
   uid: string;
   speciesId: string;
   sizeFactor: number;
+  morph?: MorphId;
   dyeId?: DyeId;
   accessoryId?: AccessoryId;
   x: number;
@@ -196,6 +198,7 @@ export class AquariumScene {
       const found = existing.get(inst.uid);
       if (found) {
         found.sizeFactor = inst.sizeFactor;
+        found.morph = inst.morph;
         found.dyeId = inst.dyeId;
         found.accessoryId = inst.accessoryId;
         found.hunger = Math.max(0, Math.min(100, inst.hunger));
@@ -210,6 +213,7 @@ export class AquariumScene {
           uid: inst.uid,
           speciesId: inst.speciesId,
           sizeFactor: inst.sizeFactor,
+          morph: inst.morph,
           dyeId: inst.dyeId,
           accessoryId: inst.accessoryId,
           x,
@@ -445,6 +449,9 @@ export class AquariumScene {
       this.spawnSparkles(fx, midY, glow, 12);
       bubbles(6, 40);
       audio.playBubble(1.2);
+    } else if (res.effect === 'tune') {
+      bubbles(9, 36);
+      for (let i = -1; i <= 1; i++) this.spawnText(fx + i * 20, midY - 20 + i * 9, '♪', '#fff4af');
     } else if (res.effect === 'bubbles') {
       bubbles(14, 30);
       this.spawnSparkles(fx, midY, '#e8ffff', 6);
@@ -587,7 +594,7 @@ export class AquariumScene {
             const sp = SPECIES_MAP[s.speciesId];
             if (sp) {
               const hungerValMult = isHungry ? 0.5 : 1;
-              const bondMult = inst ? getBondPearlMultiplier(inst) : 1;
+              const bondMult = inst ? getBondPearlMultiplier(inst) * fishPearlBonus(save, inst) : 1;
               const val = Math.max(
                 isHungry ? 1 : 2,
                 Math.round(sp.pearlRate * 0.55 * pearlMult * hungerValMult * bondMult)
@@ -721,7 +728,7 @@ export class AquariumScene {
           if (feedXp > 0) this.callbacks.onFishFed(s.uid, feedXp);
           audio.playEat();
           if (meaningfulMeal && s.hungerTimer <= 0 && this.pearls.length < 16) {
-            const bondMult = inst ? getBondPearlMultiplier(inst) : 1;
+            const bondMult = inst ? getBondPearlMultiplier(inst) * fishPearlBonus(save, inst) : 1;
             const reward = Math.max(2, Math.round(sp.pearlRate * 0.45 * pearlMult * bondMult));
             this.spawnPearl(s.x, s.y + 4, reward, sp.rarity === 'mythic');
             s.hungerTimer = 12;
@@ -986,7 +993,30 @@ export class AquariumScene {
       if (!sp) continue;
       const tilt = Math.max(-0.35, Math.min(0.35, (s.vy / 110) * 0.45));
       const isSelected = s.uid === this.selectedUid;
-      drawFish(ctx, getDyedSpecies(sp, s.dyeId), {
+      if (s.morph && s.morph !== 'normal') {
+        const r = sp.baseSize * s.sizeFactor * 1.6;
+        const phase = this.time * 2 + s.phase;
+        const halo = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, r);
+        halo.addColorStop(0, 'white');
+        halo.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.save();
+        ctx.globalAlpha = .32 + .12 * Math.sin(phase);
+        ctx.fillStyle = halo;
+        ctx.fillRect(s.x - r, s.y - r, r * 2, r * 2);
+        if (s.morph === 'prismatic') {
+          ctx.globalAlpha = .85;
+          ctx.fillStyle = '#fff5be';
+          for (let i = 0; i < 5; i++) {
+            const angle = phase + i * Math.PI * .4;
+            const x = s.x + Math.cos(angle) * r * .8;
+            const y = s.y + Math.sin(angle) * r * .55;
+            ctx.fillRect(x - 2, y, 5, 1);
+            ctx.fillRect(x, y - 2, 1, 5);
+          }
+        }
+        ctx.restore();
+      }
+      drawFish(ctx, getDyedSpecies(sp, s.dyeId, s.morph), {
         x: s.x,
         y: s.y,
         scale: s.sizeFactor,
@@ -1122,6 +1152,53 @@ export class AquariumScene {
     }
 
     switch (d.kind) {
+      case 'shell': {
+        ctx.fillStyle = d.primaryColor;
+        ctx.beginPath();
+        ctx.moveTo(-14, -43);
+        ctx.lineTo(43, -3);
+        ctx.lineTo(-6, 0);
+        ctx.ellipse(-6, -22, 23, 22, 0, Math.PI / 2, Math.PI * 1.5);
+        ctx.fill();
+        ctx.strokeStyle = d.secondaryColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let t = 0; t <= 13; t += .12) {
+          ctx.lineTo(-6 + Math.cos(t) * t * 1.65, -22 + Math.sin(t) * t * 1.55);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'carousel': {
+        ctx.fillStyle = d.secondaryColor;
+        ctx.fillRect(-3, -76, 6, 76);
+        ctx.fillRect(-37, -6, 74, 7);
+        for (let i = 0; i < 8; i++) {
+          ctx.fillStyle = i % 2 ? d.primaryColor : d.secondaryColor;
+          ctx.beginPath();
+          ctx.moveTo(0, -90);
+          ctx.lineTo(i * 11 - 44, -64);
+          ctx.lineTo(i * 11 - 33, -64);
+          ctx.fill();
+        }
+        for (const side of [-1, 1]) {
+          ctx.save();
+          ctx.translate(side * 28 * Math.cos(this.time), -34 + side * Math.sin(this.time * 3) * 6);
+          ctx.scale(side, 1);
+          ctx.strokeStyle = side > 0 ? '#70f4df' : '#ffc192';
+          ctx.lineCap = 'round';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.moveTo(10, -9);
+          ctx.bezierCurveTo(-3, -22, -13, -8, -3, 1);
+          ctx.bezierCurveTo(10, 11, -7, 20, -6, 10);
+          ctx.stroke();
+          ctx.fillStyle = '#213754';
+          ctx.fillRect(0, -14, 3, 3);
+          ctx.restore();
+        }
+        break;
+      }
       case 'kelp': {
         for (let i = -1; i <= 1; i++) {
           const bx = i * 16;

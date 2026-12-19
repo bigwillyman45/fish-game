@@ -34,6 +34,10 @@ import type { AccessoryId, DyeId } from '../data/customization';
 import { CRAFT_RECIPES, getCraftCheck } from '../data/crafting';
 import { LEVIATHANS, LEVIATHAN_MAP, getTrophyName } from '../data/leviathans';
 import { ENDLESS_LINE_METERS, ENDLESS_REQUIRED_RANK } from '../gameLogic';
+import {
+  breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
+  MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
+} from '../data/hatchery';
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
@@ -64,6 +68,9 @@ export interface UIActions {
   onEnterDerby: () => void;
   onClaimDerby: () => void;
   onEquipTitle: (id: string | null) => void;
+  onStartBreeding(): void;
+  onHatchEgg(): void;
+  onClaimVisitor(): void;
   onRenameFish: (uid: string, nickname: string) => void;
   onCustomizeFish: (uid: string) => void;
   onSetFishDye: (uid: string, id: DyeId) => void;
@@ -113,11 +120,12 @@ function meter(value: number, max: number, cls = 'skill-bar'): string {
 
 function bondRow(fish: FishInstance): string {
   const bond = getBondInfo(fish);
-  return `<div class="bond-badge">Bond: ${bond.name} +${bond.bonusPct}%</div>${meter(bond.progressPct, 100, 'bond-bar')}`;
+  return `<div class="bond-badge">${morphDef(fish.morph).name} · Bond: ${bond.name} +${bond.bonusPct}%</div>${meter(bond.progressPct, 100, 'bond-bar')}`;
 }
 
 function fishThumb(fish: FishInstance, sp: FishSpecies, over?: { dyeId?: DyeId; accessoryId?: AccessoryId }): string {
   return getFishThumbnail(sp, true, {
+    morphId: fish.morph,
     dyeId: over && 'dyeId' in over ? over.dyeId : fish.dyeId,
     accessoryId: over && 'accessoryId' in over ? over.accessoryId : fish.accessoryId
   });
@@ -388,8 +396,13 @@ export class GameUI {
       zones: save.unlockedZones.length,
       upg: save.upgrades,
       stored: save.storedFish.length,
+      hatchery: activeSheet === 'roster' ? [
+        save.breeding?.startedAt, !!save.breeding && Date.now() >= save.breeding.readyAt,
+        hasRoom(save), eligibleParents(save, Date.now()).length, breedingDuration(save),
+        save.visitor?.dateKey, save.visitor?.claimed, isVisitorRequestMet(save)
+      ] : null,
       roster: activeSheet === 'roster'
-        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp, f.dyeId, f.accessoryId])
+        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp, f.morph, f.dyeId, f.accessoryId])
         : undefined,
 
       lr: lastResult
@@ -402,6 +415,7 @@ export class GameUI {
     this.lastStateKey = stateKey;
     const key = stateKey + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
     if (key === this.lastHudKey) {
+      if (activeSheet === 'roster' && save.breeding) this.updateEggTimer(this.root, save.breeding);
       if (hud.mode === 'aquarium') {
         this.updateLiveAquariumTimers(hud);
         this.updateHunger(save);
@@ -1284,7 +1298,9 @@ export class GameUI {
     for (const sp of RARE_SPECIES) {
       const zone = ZONE_MAP[sp.zone].name;
       const caught = save.namedRares[sp.id] ?? save.discoveries[sp.id];
-      if (caught) this.entry(body, `${sp.name} · Caught ×${caught.count}`, `${zone} · ${sp.note}`);
+      const record = save.discoveries[sp.id];
+      const best = record ? ` · Best ${record.bestSize.toFixed(2)}× ${isWhopper(save.discoveries, sp.id) ? '♛ Whopper' : ''}` : '';
+      if (caught) this.entry(body, `${sp.name} · Caught ×${caught.count} ${'★'.repeat(getMasteryStars(caught.count))}`, `${zone}${best} · ${sp.note}`);
       else this.entry(body, '???', `Rumored to haunt ${zone}`, true);
     }
 
@@ -1327,6 +1343,7 @@ export class GameUI {
             <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
             <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
             <div class="fish-card-name">${sp.name}</div>
+            <div class="fish-card-note">${'★'.repeat(getMasteryStars(entry.count))} · Best ${entry.bestSize.toFixed(2)}× ${isWhopper(save.discoveries, sp.id) ? '♛ Whopper' : ''}</div>
             <div class="fish-card-note">${sp.note}</div>
             <div class="fish-card-note" style="color:var(--accent-aqua);font-weight:700;">Caught ×${entry.count} · +${sp.pearlRate}/m · ${sp.xpValue} XP</div>
           `;
@@ -1343,6 +1360,20 @@ export class GameUI {
       body.appendChild(grid);
     }
 
+    const pairs = SPECIES.reduce((n, sp) => n + (save.morphsDiscovered[sp.id]?.length ?? 0), 0);
+    this.section(body, `Morphs (${pairs}/${SPECIES.length * MORPH_LIST.length})`);
+    const collection = document.createElement('div');
+    collection.className = 'morph-list';
+    for (const sp of SPECIES) {
+      const found = save.morphsDiscovered[sp.id] ?? [];
+      const row = document.createElement('div');
+      row.className = 'morph-row';
+      row.innerHTML = `<strong>${found.length ? sp.name : 'Unknown'}</strong>` +
+        MORPH_LIST.map(m => `<span class="morph-chip ${found.includes(m.id) ? 'found' : ''}"
+          title="${m.name}">${found.includes(m.id) ? m.name : '?'}</span>`).join('');
+      collection.appendChild(row);
+    }
+    body.appendChild(collection);
     this.section(body, 'Leviathans');
     for (const l of LEVIATHANS) {
       const zone = ZONE_MAP[l.zone];
@@ -1559,6 +1590,7 @@ export class GameUI {
     preview.className = 'dress-preview';
     preview.innerHTML = `<img src="${fishThumb(fish, sp)}" alt="${name} preview" />`;
     body.appendChild(preview);
+    this.entry(body, `${morphDef(fish.morph).name} morph`, 'Dyes layer over the original colours.');
 
     const curDye = fish.dyeId ?? 'natural';
     const curAcc = fish.accessoryId ?? 'none';
@@ -1654,12 +1686,63 @@ export class GameUI {
     return cell;
   }
 
+  private updateEggTimer(root: HTMLElement, egg: NonNullable<SaveState['breeding']>): void {
+    const bar = root.querySelector<HTMLProgressElement>('.egg-progress');
+    const label = root.querySelector<HTMLElement>('.egg-time');
+    if (!bar || !label) return;
+    const remaining = Math.max(0, egg.readyAt - Date.now());
+    const seconds = Math.ceil(remaining / 1000);
+    bar.value = 1 - remaining / Math.max(1, egg.readyAt - egg.startedAt);
+    label.textContent = seconds
+      ? `Hatching… ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+      : 'Ready to hatch!';
+  }
+
+  private fillHatchery(body: HTMLElement, save: SaveState): void {
+    const v = save.visitor;
+    const visitor = VISITORS.find(item => item.id === v?.visitorId);
+    if (v && visitor) {
+      const card = this.entry(body, `Tank Visitor · ${visitor.icon} ${visitor.name}`,
+        `${visitor.greeting}<br>${visitorRequest(v)}<br>Tip +${v.rewardPearls} pearls · Postcards from ${visitor.name.split(' ')[0]}: ${save.postcards[v.visitorId] ?? 0}`);
+      card.classList.add('visitor-card');
+      this.action(card, v.claimed ? 'Claimed today' : 'Claim Tip', () => this.actions.onClaimVisitor(),
+        v.claimed || !isVisitorRequestMet(save));
+    }
+    const egg = save.breeding;
+    const now = Date.now();
+    const full = !hasRoom(save);
+    if (egg) {
+      const parent = (id: string) => {
+        const fish = [...save.tankFish, ...save.storedFish].find(f => f.uid === id);
+        return fish ? escapeHtml(fish.nickname || SPECIES_MAP[fish.speciesId].name) : 'Former resident';
+      };
+      const card = this.entry(body, 'Hatchery',
+        `${parent(egg.parentA)} &amp; ${parent(egg.parentB)}<progress class="egg-progress" aria-label="Egg progress"></progress><span class="egg-time"></span>`);
+      card.classList.add('hatchery-card');
+      this.updateEggTimer(card, egg);
+      this.action(card, full ? 'Tank full · make room' : 'Hatch Egg', () => this.actions.onHatchEgg(),
+        full || now < egg.readyAt);
+      return;
+    }
+    const count = eligibleParents(save, now).length;
+    const reason = full ? 'Tank full · make room' : count < 2 ? 'Need two eligible Companion+ fish'
+      : save.food < BREED_FOOD_COST ? 'Need 2 food' : '';
+    const card = this.entry(body, 'Hatchery',
+      `${count} eligible · Companion or closer, hunger 60+, 8h between eggs.<br>${reason}`);
+    card.classList.add('hatchery-card');
+    const duration = breedingDuration(save) / 1000;
+    const time = `${Math.floor(duration / 60)} min` + (duration % 60 ? ` ${duration % 60} s` : '');
+    this.action(card, `Start Breeding (${BREED_FOOD_COST} food · ${time})`,
+      () => this.actions.onStartBreeding(), !!reason);
+  }
+
   private fillRosterSheet(panel: HTMLElement, save: SaveState): void {
     const cap = getTankCapacity(save.upgrades.capacity);
     panel.appendChild(this.makeHeader('My Fish',
       `${save.tankFish.length}/${cap} swimming · ${save.storedFish.length} in cove storage`));
     const body = document.createElement('div');
     body.className = 'sheet-body';
+    this.fillHatchery(body, save);
     const canRelease = save.tankFish.length + save.storedFish.length > 1;
 
     for (const stored of [false, true]) {

@@ -1,3 +1,4 @@
+import { createVisitorState, fishPearlBonus, isMorph, VISITORS } from './data/hatchery';
 import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
   DECOR_ITEMS,
@@ -96,6 +97,10 @@ export function createDefaultSave(): SaveState {
     stamina: 3,
     lastStaminaRegenAt: now,
     lastForageAt: 0,
+    morphsDiscovered: { tangerine_clown: ['normal'] },
+    visitor: createVisitorState(getDateKey()),
+    postcards: {},
+    breeding: null,
     tankFish: [starter1],
     storedFish: [],
     ownedDecor: [...starterDecor],
@@ -128,6 +133,7 @@ export function createDefaultSave(): SaveState {
     achievements: {},
     equippedTitle: null,
     stats: {
+      eggsHatched: 0, visitorTips: 0, fishDonated: 0,
       fishLanded: 0,
       junkLanded: 0,
       divePearls: 0,
@@ -178,7 +184,7 @@ export function calculateTankPearlRate(save: SaveState): number {
     if (sp) {
       // Hungry fish (<35) produce only 25% of their pearls!
       const hungerMult = fish.hunger >= HUNGRY_THRESHOLD ? 1 : 0.25;
-      base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult * getBondPearlMultiplier(fish);
+      base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult * getBondPearlMultiplier(fish) * fishPearlBonus(save, fish);
     }
   }
   const decorMult = getDecorPearlMultiplier(save.activeDecor);
@@ -237,6 +243,8 @@ function sanitizeFish(list: unknown, now: number, seen: Set<string>): FishInstan
       const nick = raw.nickname.trim().slice(0, MAX_NICKNAME_LENGTH);
       if (nick) fish.nickname = nick;
     }
+    if (isMorph(raw.morph)) fish.morph = raw.morph;
+    if (typeof raw.lastBredAt === 'number') fish.lastBredAt = num(raw.lastBredAt, 0, 0, now);
     if (isDyeId(raw.dyeId) && raw.dyeId !== 'natural') fish.dyeId = raw.dyeId;
     if (isAccessoryId(raw.accessoryId) && raw.accessoryId !== 'none') fish.accessoryId = raw.accessoryId;
     out.push(fish);
@@ -389,6 +397,9 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
 
   const statsIn = isObj(p.stats) ? p.stats : {};
   const stats: SaveStats = {
+    eggsHatched: int(statsIn.eggsHatched, 0, 0),
+    visitorTips: int(statsIn.visitorTips, 0, 0),
+    fishDonated: int(statsIn.fishDonated, 0, 0),
     fishLanded: int(statsIn.fishLanded, 0, 0),
     junkLanded: int(statsIn.junkLanded, 0, 0),
     divePearls: int(statsIn.divePearls, 0, 0),
@@ -408,6 +419,39 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const crafted = idList(p.crafted, (id) => !!CRAFT_MAP[id]);
   const endlessBest = int(p.endlessBest, 0, 0);
 
+  const discoveries = sanitizeDiscoveries(p.discoveries, now);
+  const morphsDiscovered: SaveState['morphsDiscovered'] = {};
+  for (const id of Object.keys(SPECIES_MAP)) {
+    const raw = isObj(p.morphsDiscovered) ? p.morphsDiscovered[id] : null;
+    const found = new Set(Array.isArray(raw) ? raw.filter(isMorph) : []);
+    if (discoveries[id]) found.add('normal');
+    if (found.size) morphsDiscovered[id] = [...found];
+  }
+  for (const f of [...tankFish, ...storedFish]) {
+    const ids = morphsDiscovered[f.speciesId] ??= [];
+    if (!ids.includes(f.morph ?? 'normal')) ids.push(f.morph ?? 'normal');
+  }
+  const visitor = createVisitorState(getDateKey(new Date(now)));
+  if (isObj(p.visitor) && p.visitor.dateKey === visitor.dateKey &&
+      p.visitor.visitorId === visitor.visitorId && p.visitor.claimed === true) visitor.claimed = true;
+  const postcards: SaveState['postcards'] = {};
+  if (isObj(p.postcards)) {
+    for (const { id } of VISITORS) {
+      const count = int(p.postcards[id], 0, 0);
+      if (count) postcards[id] = count;
+    }
+  }
+  const e = p.breeding;
+  let breeding: SaveState['breeding'] = null;
+  if (isObj(e) && typeof e.parentA === 'string' && e.parentA &&
+      typeof e.parentB === 'string' && e.parentB && e.parentA !== e.parentB &&
+      typeof e.babySpeciesId === 'string' && Object.hasOwn(SPECIES_MAP, e.babySpeciesId) &&
+      isMorph(e.babyMorph) && typeof e.babySize === 'number' && Number.isFinite(e.babySize) &&
+      typeof e.startedAt === 'number' && Number.isFinite(e.startedAt) && e.startedAt >= 0 &&
+      typeof e.readyAt === 'number' && Number.isFinite(e.readyAt) && (e.readyAt === 0 || e.readyAt >= e.startedAt)) {
+    breeding = { parentA: e.parentA, parentB: e.parentB, babySpeciesId: e.babySpeciesId,
+      babyMorph: e.babyMorph, babySize: num(e.babySize, 1, .75, 1.3), startedAt: e.startedAt, readyAt: e.readyAt };
+  }
   const pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
 
   return {
@@ -428,7 +472,7 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     ownedThemes,
     activeTheme,
     unlockedZones,
-    discoveries: sanitizeDiscoveries(p.discoveries, now),
+    discoveries, morphsDiscovered, visitor, postcards, breeding,
     upgrades,
     divesCompleted: int(p.divesCompleted, 0, 0),
     divesLost: int(p.divesLost, 0, 0),
