@@ -1,4 +1,5 @@
 import { audio } from './audio';
+import type { AccessoryId, DyeId } from './data/customization';
 import { getEquippedTitleName, isTitleUnlocked } from './data/achievements';
 import {
   DECOR_MAP,
@@ -41,14 +42,19 @@ import {
 import {
   DECOR_COOLDOWN_SEC,
   applyDerbyDive,
+  applyFishAccessory,
+  applyFishDye,
   applySkillUps,
   canClaimDaily,
   claimDailyReward,
   claimDerbyReward,
   countDiscoveredSpecies,
   enterDerbyState,
+  findFishByUid,
   getClamPearlValue,
   getDecorEffect,
+  purchaseAccessory,
+  purchaseDye,
   recordLandedCatches,
   refreshDaily,
   refreshDerby,
@@ -197,13 +203,21 @@ export class TideglassGame {
       onClaimDerby: () => this.claimDerby(),
       onEquipTitle: (id) => this.equipTitle(id),
       onRenameFish: (uid, name) => this.renameFish(uid, name),
+      onCustomizeFish: (uid) => this.customizeFish(uid),
+      onSetFishDye: (uid, id) => this.setFishDye(uid, id),
+      onSetFishAccessory: (uid, id) => this.setFishAccessory(uid, id),
+      onBuyDye: (id) => this.buyDye(id),
+      onBuyAccessory: (id) => this.buyAccessory(id),
       onOpenSheet: (sheet) => {
         audio.unlock();
         audio.playTap();
         this.activeSheet = sheet;
-        if (sheet) {
+        if (sheet && sheet !== 'customize') {
           this.selectedFish = null;
           this.aquarium.clearSelection();
+        } else if (!sheet && this.selectedFish && !this.save.tankFish.some((f) => f.uid === this.selectedFish!.uid)) {
+          // Left the dress-up sheet for a stored fish: there is no tank popover for it.
+          this.selectedFish = null;
         }
         this.syncUI();
       },
@@ -660,9 +674,11 @@ export class TideglassGame {
     const value = sp ? sp.sellValue : 10;
     this.save.pearls += value;
     this.save.totalPearlsEarned += value;
+    if (this.selectedFish?.uid === uid) this.selectedFish = null;
+    this.aquarium.clearSelection();
     this.aquarium.syncFish(this.save);
     audio.playPearl(2);
-    this.ui.showToast(`Released for +${value} pearls`);
+    this.ui.showToast(`Sold ${fish.nickname || sp?.name || 'fish'} for +${value} pearls`);
     this.dirtySave = true;
     this.syncUI();
   }
@@ -820,6 +836,52 @@ export class TideglassGame {
     else delete fish.nickname;
     audio.playTap();
     this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private customizeFish(uid: string): void {
+    const fish = findFishByUid(this.save, uid);
+    if (!fish) return;
+    audio.unlock();
+    audio.playTap();
+    this.selectedFish = fish;
+    this.activeSheet = 'customize';
+    this.syncUI();
+  }
+
+  private setFishDye(uid: string, id: DyeId): void {
+    if (!applyFishDye(this.save, uid, id)) return;
+    this.dirtySave = true;
+    audio.playTap();
+    this.aquarium.syncFish(this.save);
+    this.syncUI();
+  }
+
+  private setFishAccessory(uid: string, id: AccessoryId): void {
+    if (!applyFishAccessory(this.save, uid, id)) return;
+    this.dirtySave = true;
+    audio.playTap();
+    this.aquarium.syncFish(this.save);
+    this.syncUI();
+  }
+
+  private buyDye(id: DyeId): void {
+    const name = purchaseDye(this.save, id, this.selectedFish);
+    if (!name) return;
+    audio.playPurchase();
+    this.ui.showToast(`${name} unlocked!`);
+    this.dirtySave = true;
+    this.aquarium.syncFish(this.save);
+    this.syncUI();
+  }
+
+  private buyAccessory(id: AccessoryId): void {
+    const name = purchaseAccessory(this.save, id, this.selectedFish);
+    if (!name) return;
+    audio.playPurchase();
+    this.ui.showToast(`${name} unlocked!`);
+    this.dirtySave = true;
+    this.aquarium.syncFish(this.save);
     this.syncUI();
   }
 

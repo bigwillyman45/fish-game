@@ -1040,7 +1040,7 @@ export const UPGRADES: UpgradeDef[] = [
   {
     id: 'hook',
     name: 'Hook Rig',
-    description: 'Start with a bent pin (1 fish). Upgrade to haul whole clusters!',
+    description: 'Start with a twin pin (2 fish per cast). Upgrade to haul whole clusters!',
     maxLevel: 6,
     baseCost: 48,
     costGrowth: 1.88,
@@ -1104,8 +1104,8 @@ export function getMaxLineDepth(lineLevel: number): number {
 }
 
 export function getHookCapacity(hookLevel: number): number {
-  // Start in the GUTTER at just ONE fish per cast!
-  return 1 + hookLevel;
+  // Start with a twin pin: 2 fish per cast (max 8 at hook level 6).
+  return 2 + hookLevel;
 }
 
 export function getSteerMult(weightLevel: number): number {

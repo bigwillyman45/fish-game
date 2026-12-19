@@ -11,12 +11,16 @@ import {
   getPlayerLevelPearlBonus
 } from '../data/catalog';
 import type { DecorDef, DecorTapResult, FishInstance, SaveState } from '../types';
+import { getDyedSpecies } from '../data/customization';
+import type { AccessoryId, DyeId } from '../data/customization';
 import { drawFish } from './fishRenderer';
 
 interface SwimFish {
   uid: string;
   speciesId: string;
   sizeFactor: number;
+  dyeId?: DyeId;
+  accessoryId?: AccessoryId;
   x: number;
   y: number;
   vx: number;
@@ -192,6 +196,8 @@ export class AquariumScene {
       const found = existing.get(inst.uid);
       if (found) {
         found.sizeFactor = inst.sizeFactor;
+        found.dyeId = inst.dyeId;
+        found.accessoryId = inst.accessoryId;
         found.hunger = Math.max(0, Math.min(100, inst.hunger));
         next.push(found);
       } else {
@@ -204,6 +210,8 @@ export class AquariumScene {
           uid: inst.uid,
           speciesId: inst.speciesId,
           sizeFactor: inst.sizeFactor,
+          dyeId: inst.dyeId,
+          accessoryId: inst.accessoryId,
           x,
           y,
           vx: facing * (20 + Math.random() * 20),
@@ -978,10 +986,11 @@ export class AquariumScene {
       if (!sp) continue;
       const tilt = Math.max(-0.35, Math.min(0.35, (s.vy / 110) * 0.45));
       const isSelected = s.uid === this.selectedUid;
-      drawFish(ctx, sp, {
+      drawFish(ctx, getDyedSpecies(sp, s.dyeId), {
         x: s.x,
         y: s.y,
         scale: s.sizeFactor,
+        accessoryId: s.accessoryId,
         facing: s.facing,
         tilt,
         phase: s.phase,

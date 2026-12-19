@@ -14,6 +14,7 @@ import {
   UPGRADES,
   ZONES,
   ZONE_MAP,
+  getHookCapacity,
   getIronLeaderCharges,
   getMaxLineDepth,
   getMaxStamina,
@@ -28,12 +29,15 @@ import {
   ensureDerbyWeek, getBaseEffectiveSkill, getDailyQuest, getDerbyTierDef, getEquippedLureDef,
   getRodSkillBonus, getTrainSkillState, isDailyComplete
 } from '../data/fishing';
+import { ACCESSORY_LIST, DYE_LIST, getAccessoryDef, getDyeDef } from '../data/customization';
+import type { AccessoryId, DyeId } from '../data/customization';
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
   BobberId,
   DiveResult,
   FishInstance,
+  FishSpecies,
   HudSnapshot,
   LureId,
   SaveState,
@@ -58,6 +62,11 @@ export interface UIActions {
   onClaimDerby: () => void;
   onEquipTitle: (id: string | null) => void;
   onRenameFish: (uid: string, nickname: string) => void;
+  onCustomizeFish: (uid: string) => void;
+  onSetFishDye: (uid: string, id: DyeId) => void;
+  onSetFishAccessory: (uid: string, id: AccessoryId) => void;
+  onBuyDye: (id: DyeId) => void;
+  onBuyAccessory: (id: AccessoryId) => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onSetShopTab: (tab: ShopTab) => void;
   onStartDive: (zoneId: ZoneId) => void;
@@ -100,6 +109,13 @@ function meter(value: number, max: number, cls = 'skill-bar'): string {
 function bondRow(fish: FishInstance): string {
   const bond = getBondInfo(fish);
   return `<div class="bond-badge">Bond: ${bond.name} +${bond.bonusPct}%</div>${meter(bond.progressPct, 100, 'bond-bar')}`;
+}
+
+function fishThumb(fish: FishInstance, sp: FishSpecies, over?: { dyeId?: DyeId; accessoryId?: AccessoryId }): string {
+  return getFishThumbnail(sp, true, {
+    dyeId: over && 'dyeId' in over ? over.dyeId : fish.dyeId,
+    accessoryId: over && 'accessoryId' in over ? over.accessoryId : fish.accessoryId
+  });
 }
 
 export class GameUI {
@@ -285,7 +301,10 @@ export class GameUI {
   ): void {
     const sameSheet = activeSheet && this.lastArgs?.[2] === activeSheet &&
       (activeSheet !== 'shop' || this.lastArgs[3] === shopTab);
-    if (!sameSheet) {
+    const prevSheet = this.lastArgs?.[2] ?? null;
+    const sheetChanged =
+      prevSheet !== activeSheet || (activeSheet === 'shop' && this.lastArgs?.[3] !== shopTab);
+    if (sheetChanged) {
       this.confirmReleaseUid = null;
       this.drafts.clear();
       this.confirmReset = false;
@@ -307,7 +326,7 @@ export class GameUI {
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
       mu: hud.muted,
-      pp: activeSheet ? undefined : hud.pendingPearls,
+      pp: activeSheet || this.confirmReleaseUid || this.isEditingText() ? undefined : hud.pendingPearls,
       photo: this.photoMode,
       daily: save.daily,
       derby: save.derby,
@@ -317,6 +336,13 @@ export class GameUI {
       sh: activeSheet,
       tab: shopTab,
       sf: selectedFish?.uid ?? null,
+      cz: [
+        save.ownedDyes,
+        save.ownedAccessories,
+        selectedFish?.nickname ?? null,
+        selectedFish?.dyeId ?? null,
+        selectedFish?.accessoryId ?? null
+      ],
       dz: hud.diveZone,
       dp: hud.diveMaxLineDepth,
       hc: hud.diveHookCapacity,
@@ -332,7 +358,7 @@ export class GameUI {
       upg: save.upgrades,
       stored: save.storedFish.length,
       roster: activeSheet === 'roster'
-        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp])
+        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp, f.dyeId, f.accessoryId])
         : undefined,
 
       lr: lastResult
@@ -426,24 +452,68 @@ export class GameUI {
         const isHungry = selectedFish.hunger < HUNGRY_THRESHOLD;
         const pop = document.createElement('div');
         pop.className = 'fish-popover';
+        const puid = escapeHtml(selectedFish.uid);
+        const canSell = save.tankFish.length + save.storedFish.length > 1;
+        const confirming = this.confirmReleaseUid === selectedFish.uid;
         pop.innerHTML = `
-          <button class="fish-popover-close" aria-label="Close">×</button>
-          <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
-          <div>
-            <div class="fish-popover-title">${escapeHtml(selectedFish.nickname || sp.name)}</div>
-            ${selectedFish.nickname ? `<div class="fish-popover-meta">${sp.name}</div>` : ''}
-            ${bondRow(selectedFish)}
-            <div class="fish-popover-meta">
-              <span class="badge" style="color:${meta.color};background:${meta.bg};padding:1px 6px;">${meta.label}</span>
-              · ${Math.round(sp.baseSize * selectedFish.sizeFactor * 0.6)}cm
+          <button type="button" class="fish-popover-close" aria-label="Close">×</button>
+          <div class="fish-popover-head">
+            <button type="button" class="fish-popover-thumb" data-act="customize" aria-label="Customize ${escapeHtml(sp.name)}">
+              <img src="${fishThumb(selectedFish, sp)}" alt="${escapeHtml(sp.name)}" />
+            </button>
+            <div class="fish-popover-info">
+              <div class="fish-popover-title">${escapeHtml(selectedFish.nickname || sp.name)}</div>
+              ${selectedFish.nickname ? `<div class="fish-popover-meta">${escapeHtml(sp.name)}</div>` : ''}
+              <div class="fish-popover-meta">
+                <span class="badge" style="color:${meta.color};background:${meta.bg};padding:1px 6px;">${meta.label}</span>
+                · ${Math.round(sp.baseSize * selectedFish.sizeFactor * 0.6)}cm
+                · +${sp.pearlRate}/min${isHungry ? ' · <span class="rate-dim">Hungry!</span>' : ''}
+              </div>
             </div>
-            <div class="fish-popover-meta${isHungry ? ' rate-dim' : ''}">
-              +${sp.pearlRate}/min${isHungry ? ' · Hungry!' : ''}
-            </div>
+          </div>
+          <div class="nick-row">
+            <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${escapeHtml(sp.name)}" data-nick-input="${puid}">
+            <button type="button" class="btn btn-ghost" data-act="rename">Save</button>
+          </div>
+          ${bondRow(selectedFish)}
+          <div class="popover-actions">
+            <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
+            <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
+              ${canSell ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
           </div>
         `;
         pop.querySelector('.fish-popover-close')?.addEventListener('click', () => {
+          this.confirmReleaseUid = null;
           this.actions.onClearSelectedFish();
+        });
+        const fish = selectedFish;
+        const nickInput = pop.querySelector<HTMLInputElement>('.nick-input')!;
+        nickInput.value = this.drafts.get(fish.uid) ?? fish.nickname ?? '';
+        nickInput.addEventListener('input', () => this.drafts.set(fish.uid, nickInput.value));
+        const saveNick = () => {
+          this.drafts.delete(fish.uid);
+          this.confirmReleaseUid = null;
+          this.actions.onRenameFish(fish.uid, nickInput.value);
+          this.refresh();
+        };
+        nickInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') saveNick();
+        });
+        pop.querySelector('[data-act="rename"]')?.addEventListener('click', saveNick);
+        pop.querySelectorAll('[data-act="customize"]').forEach((el) =>
+          el.addEventListener('click', () => {
+            this.confirmReleaseUid = null;
+            this.actions.onCustomizeFish(fish.uid);
+          })
+        );
+        pop.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
+          if (!confirming && fishNeedsReleaseConfirm(fish)) {
+            this.confirmReleaseUid = fish.uid;
+            this.refresh();
+            return;
+          }
+          this.confirmReleaseUid = null;
+          this.actions.onReleaseFish(fish.uid);
         });
         this.root.appendChild(pop);
       }
@@ -477,11 +547,16 @@ export class GameUI {
     this.root.appendChild(dock);
 
     if (activeSheet) {
-      this.renderSheet(save, activeSheet, shopTab, lastResult);
+      this.renderSheet(save, activeSheet, shopTab, lastResult, selectedFish);
       this.updateHunger(save);
       const body = this.root.querySelector('.sheet-body');
       if (body && scroll) body.scrollTop = scroll;
     }
+  }
+
+  private isEditingText(): boolean {
+    const el = document.activeElement;
+    return el instanceof HTMLInputElement && this.root.contains(el);
   }
 
   private refresh(): void {
@@ -673,7 +748,8 @@ export class GameUI {
     save: SaveState,
     sheet: ActiveSheet,
     shopTab: ShopTab,
-    lastResult: DiveResult | null
+    lastResult: DiveResult | null,
+    selectedFish: FishInstance | null
   ): void {
     const backdrop = document.createElement('div');
     backdrop.className = 'sheet-backdrop';
@@ -698,6 +774,8 @@ export class GameUI {
       this.fillShopSheet(panel, save, shopTab);
     } else if (sheet === 'roster') {
       this.fillRosterSheet(panel, save);
+    } else if (sheet === 'customize') {
+      this.fillCustomizeSheet(panel, save, selectedFish);
     }
 
     backdrop.appendChild(panel);
@@ -727,7 +805,7 @@ export class GameUI {
     panel.appendChild(
       this.makeHeader(
         'Cast Your Line',
-        `Each cast costs 1 🪱 Bait & 1 ⚡ Stamina · Line ${currentLine}m · Lure: ${lure?.name ?? 'None'}${save.derby.active ? ` · Derby cast ${save.derby.castsUsed + 1}/${DERBY_CASTS}` : ''}`
+        `Each cast costs 1 🪱 Bait & 1 ⚡ Stamina · Line ${currentLine}m · Hook ${getHookCapacity(save.upgrades.hook)} fish/cast · Lure: ${lure?.name ?? 'None'}${save.derby.active ? ` · Derby cast ${save.derby.castsUsed + 1}/${DERBY_CASTS}` : ''}`
       )
     );
     const body = document.createElement('div');
@@ -1322,6 +1400,118 @@ export class GameUI {
     }
   }
 
+  private fillCustomizeSheet(panel: HTMLElement, save: SaveState, fish: FishInstance | null): void {
+    const sp = fish ? SPECIES_MAP[fish.speciesId] : undefined;
+    if (!fish || !sp) {
+      panel.appendChild(this.makeHeader('Dress Up', 'Pick a fish from the tank or My Fish first.'));
+      return;
+    }
+    const name = escapeHtml(fish.nickname || sp.name);
+    panel.appendChild(
+      this.makeHeader(`Dress Up · ${name}`, `${escapeHtml(sp.name)} · <span class="pearl-dot res-pearl"></span> ${save.pearls} pearls`)
+    );
+    const body = document.createElement('div');
+    body.className = 'sheet-body';
+
+    const preview = document.createElement('div');
+    preview.className = 'dress-preview';
+    preview.innerHTML = `<img src="${fishThumb(fish, sp)}" alt="${name} preview" />`;
+    body.appendChild(preview);
+
+    const curDye = fish.dyeId ?? 'natural';
+    const curAcc = fish.accessoryId ?? 'none';
+
+    this.section(body, 'Colour Sets');
+    const dyeGrid = document.createElement('div');
+    dyeGrid.className = 'swatch-grid';
+    for (const d of DYE_LIST) {
+      const owned = save.ownedDyes.includes(d.id);
+      dyeGrid.appendChild(
+        this.makeSwatch({
+          img: fishThumb(fish, sp, { dyeId: d.id, accessoryId: fish.accessoryId }),
+          label: getDyeDef(d.id).name,
+          owned,
+          selected: curDye === d.id,
+          cost: d.cost,
+          canAfford: save.pearls >= d.cost,
+          onUse: () => this.actions.onSetFishDye(fish.uid, d.id),
+          onBuy: () => this.actions.onBuyDye(d.id)
+        })
+      );
+    }
+    body.appendChild(dyeGrid);
+
+    this.section(body, 'Accessories');
+    const accGrid = document.createElement('div');
+    accGrid.className = 'swatch-grid';
+    for (const a of ACCESSORY_LIST) {
+      const owned = save.ownedAccessories.includes(a.id);
+      accGrid.appendChild(
+        this.makeSwatch({
+          img: fishThumb(fish, sp, { dyeId: fish.dyeId, accessoryId: a.id }),
+          label: getAccessoryDef(a.id).name,
+          title: a.description,
+          owned,
+          selected: curAcc === a.id,
+          cost: a.cost,
+          canAfford: save.pearls >= a.cost,
+          onUse: () => this.actions.onSetFishAccessory(fish.uid, a.id),
+          onBuy: () => this.actions.onBuyAccessory(a.id)
+        })
+      );
+    }
+    body.appendChild(accGrid);
+
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'btn btn-primary dress-done';
+    done.textContent = 'Done';
+    done.addEventListener('click', () => this.actions.onOpenSheet(null));
+    body.appendChild(done);
+
+    panel.appendChild(body);
+  }
+
+  private makeSwatch(o: {
+    img: string;
+    label: string;
+    title?: string;
+    owned: boolean;
+    selected: boolean;
+    cost: number;
+    canAfford: boolean;
+    onUse: () => void;
+    onBuy: () => void;
+  }): HTMLElement {
+    const cell = document.createElement('div');
+    cell.className = `swatch${o.selected ? ' selected' : ''}${o.owned ? '' : ' locked'}`;
+    if (o.title) cell.title = o.title;
+    const face = document.createElement(o.owned ? 'button' : 'div');
+    face.className = 'swatch-face';
+    face.innerHTML = `<img src="${o.img}" alt="" /><span class="swatch-name">${escapeHtml(o.label)}</span>`;
+    if (o.owned) {
+      const btn = face as HTMLButtonElement;
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(o.selected));
+      btn.setAttribute('aria-label', `${o.label}${o.selected ? ' (equipped)' : ''}`);
+      btn.addEventListener('click', () => {
+        if (!o.selected) o.onUse();
+      });
+    }
+    cell.appendChild(face);
+    if (!o.owned) {
+      const buy = document.createElement('button');
+      buy.type = 'button';
+      buy.className = 'btn btn-gold swatch-buy';
+      buy.disabled = !o.canAfford;
+      buy.setAttribute('aria-label', `Buy ${o.label} for ${o.cost} pearls`);
+      buy.textContent = `Buy · ${o.cost}`;
+      buy.addEventListener('click', o.onBuy);
+      cell.appendChild(buy);
+    }
+    return cell;
+  }
+
   private fillRosterSheet(panel: HTMLElement, save: SaveState): void {
     const cap = getTankCapacity(save.upgrades.capacity);
     panel.appendChild(this.makeHeader('My Fish',
@@ -1343,7 +1533,7 @@ export class GameUI {
         const card = document.createElement('div');
         card.className = 'card roster-card';
         card.innerHTML = `
-          <img src="${getFishThumbnail(sp, true)}" alt="${sp.name}" />
+          <img src="${fishThumb(f, sp)}" alt="${escapeHtml(sp.name)}" />
           <div class="card-col">
             <div class="card-title">${escapeHtml(f.nickname || sp.name)}
               <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
@@ -1356,8 +1546,9 @@ export class GameUI {
           <div class="fish-actions">
             <button type="button" class="btn btn-ghost" data-act="${stored ? 'add' : 'store'}"
               ${stored && save.tankFish.length >= cap ? 'disabled' : ''}>${stored ? 'Add' : 'Store'}</button>
+            <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
             <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
-              ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Release'} +${sp.sellValue}</button>
+              ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
           </div>
           <div class="nick-row">
             <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${sp.name}" data-nick-input="${uid}">
@@ -1376,6 +1567,10 @@ export class GameUI {
           this.confirmReleaseUid = null;
           this.actions.onRenameFish(f.uid, value);
           this.refresh();
+        });
+        card.querySelector('[data-act="customize"]')?.addEventListener('click', () => {
+          this.confirmReleaseUid = null;
+          this.actions.onCustomizeFish(f.uid);
         });
         card.querySelector('.fish-actions button')?.addEventListener('click', () => {
           this.confirmReleaseUid = null;

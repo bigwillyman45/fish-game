@@ -1,3 +1,5 @@
+import type { AccessoryId, DyeId } from './data/customization';
+
 export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'mythic';
@@ -160,6 +162,8 @@ export interface FishInstance {
   uid: string;
   speciesId: string;
   nickname?: string;
+  dyeId?: DyeId;
+  accessoryId?: AccessoryId;
   sizeFactor: number;
   caughtAt: number;
   hunger: number; // 0..100 (drains over time; below 35 = hungry, slows pearls!)
@@ -214,6 +218,10 @@ export interface SaveState {
   stats: SaveStats;
   daily: DailyState;
   derby: DerbyState;
+
+  // --- Fish care & customization (Drop 0) ---
+  ownedDyes: DyeId[];
+  ownedAccessories: AccessoryId[];
 }
 
 export interface DiveCatchItem {
@@ -249,7 +257,7 @@ export interface DiveResult {
 
 export type GameMode = 'aquarium' | 'dive';
 
-export type ActiveSheet = null | 'dive_select' | 'haul' | 'guide' | 'shop' | 'roster';
+export type ActiveSheet = null | 'dive_select' | 'haul' | 'guide' | 'shop' | 'roster' | 'customize';
 
 export type ShopTab = 'supplies' | 'upgrades' | 'angler' | 'decor' | 'themes';
 

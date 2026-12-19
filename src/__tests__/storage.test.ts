@@ -64,6 +64,34 @@ describe('migrateSave', () => {
     expect(s.storedFish[0].nickname).toBe('Bubbles the Brav');
   });
 
+  it('defaults and sanitises customization fields', () => {
+    const fresh = migrateSave({ tankFish: [{ uid: 'a', speciesId: 'tangerine_clown' }] }, NOW);
+    expect(fresh.ownedDyes).toEqual(['natural']);
+    expect(fresh.ownedAccessories).toEqual(['none']);
+    expect(fresh.tankFish[0].dyeId).toBeUndefined();
+    expect(fresh.tankFish[0].accessoryId).toBeUndefined();
+
+    const s = migrateSave(
+      {
+        ownedDyes: ['sunset', 'bogus', 'sunset', 7],
+        ownedAccessories: ['bandana', 'nope', 'bandana'],
+        tankFish: [
+          { uid: 'a', speciesId: 'tangerine_clown', dyeId: 'sunset', accessoryId: 'bandana' },
+          { uid: 'b', speciesId: 'tangerine_clown', dyeId: 'bogus', accessoryId: 42 },
+          { uid: 'c', speciesId: 'tangerine_clown', dyeId: 'natural', accessoryId: 'none' }
+        ]
+      },
+      NOW
+    );
+    expect(s.ownedDyes).toEqual(['natural', 'sunset']);
+    expect(s.ownedAccessories).toEqual(['none', 'bandana']);
+    expect(s.tankFish[0]).toMatchObject({ dyeId: 'sunset', accessoryId: 'bandana' });
+    expect(s.tankFish[1].dyeId).toBeUndefined();
+    expect(s.tankFish[1].accessoryId).toBeUndefined();
+    expect('dyeId' in s.tankFish[2]).toBe(false);
+    expect('accessoryId' in s.tankFish[2]).toBe(false);
+  });
+
   it('sanitizes NaN numbers, invalid ids and out of range values', () => {
     const s = migrateSave(
       {

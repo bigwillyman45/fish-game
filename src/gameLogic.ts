@@ -17,7 +17,9 @@ import {
   ensureDerbyWeek,
   getWeekKey
 } from './data/fishing';
-import type { DecorKind, DecorTapEffect, DiveResult, Rarity, SaveState } from './types';
+import { ACCESSORY_MAP, DYE_MAP } from './data/customization';
+import type { AccessoryId, DyeId } from './data/customization';
+import type { DecorKind, DecorTapEffect, DiveResult, FishInstance, Rarity, SaveState } from './types';
 
 // ---------------------------------------------------------------------------
 // Skill-ups
@@ -290,4 +292,56 @@ export function getDecorEffect(kind: DecorKind): DecorTapEffect {
 /** Value of the orb a pearl clam gives: a quarter of a minute of tank income, clamped 4..40. */
 export function getClamPearlValue(tankRatePerMin: number): number {
   return Math.max(4, Math.min(40, Math.round(tankRatePerMin * 0.25)));
+}
+
+// ---------------------------------------------------------------------------
+// Fish customization (dyes + accessories)
+// ---------------------------------------------------------------------------
+
+export function findFishByUid(save: SaveState, uid: string): FishInstance | undefined {
+  return save.tankFish.find((f) => f.uid === uid) ?? save.storedFish.find((f) => f.uid === uid);
+}
+
+/** Apply an owned dye to a fish ('natural' clears it). Returns false if unowned/unknown/missing. */
+export function applyFishDye(save: SaveState, uid: string, id: DyeId): boolean {
+  const fish = findFishByUid(save, uid);
+  if (!fish || !DYE_MAP[id] || !save.ownedDyes.includes(id)) return false;
+  if (id === 'natural') delete fish.dyeId;
+  else fish.dyeId = id;
+  return true;
+}
+
+/** Apply an owned accessory to a fish ('none' clears it). Returns false if unowned/unknown/missing. */
+export function applyFishAccessory(save: SaveState, uid: string, id: AccessoryId): boolean {
+  const fish = findFishByUid(save, uid);
+  if (!fish || !ACCESSORY_MAP[id] || !save.ownedAccessories.includes(id)) return false;
+  if (id === 'none') delete fish.accessoryId;
+  else fish.accessoryId = id;
+  return true;
+}
+
+/** Buy a dye (account-wide). Also equips it on `fish` when given. Returns the dye name, or null if not purchasable. */
+export function purchaseDye(save: SaveState, id: DyeId, fish?: FishInstance | null): string | null {
+  const def = DYE_MAP[id];
+  if (!def || save.ownedDyes.includes(id) || save.pearls < def.cost) return null;
+  save.pearls -= def.cost;
+  save.ownedDyes.push(id);
+  if (fish) {
+    if (id === 'natural') delete fish.dyeId;
+    else fish.dyeId = id;
+  }
+  return def.name;
+}
+
+/** Buy an accessory (account-wide). Also equips it on `fish` when given. Returns its name, or null if not purchasable. */
+export function purchaseAccessory(save: SaveState, id: AccessoryId, fish?: FishInstance | null): string | null {
+  const def = ACCESSORY_MAP[id];
+  if (!def || save.ownedAccessories.includes(id) || save.pearls < def.cost) return null;
+  save.pearls -= def.cost;
+  save.ownedAccessories.push(id);
+  if (fish) {
+    if (id === 'none') delete fish.accessoryId;
+    else fish.accessoryId = id;
+  }
+  return def.name;
 }

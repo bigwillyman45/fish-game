@@ -32,6 +32,8 @@ import {
   getRankForSkill,
   getWeekKey
 } from './data/fishing';
+import { isAccessoryId, isDyeId } from './data/customization';
+import type { AccessoryId, DyeId } from './data/customization';
 import type {
   BobberId,
   DailyState,
@@ -130,7 +132,9 @@ export function createDefaultSave(): SaveState {
       snapsWithMythic: 0
     },
     daily: createDailyState(),
-    derby: createDerbyState()
+    derby: createDerbyState(),
+    ownedDyes: ['natural'],
+    ownedAccessories: ['none']
   };
 }
 
@@ -226,6 +230,8 @@ function sanitizeFish(list: unknown, now: number, seen: Set<string>): FishInstan
       const nick = raw.nickname.trim().slice(0, MAX_NICKNAME_LENGTH);
       if (nick) fish.nickname = nick;
     }
+    if (isDyeId(raw.dyeId) && raw.dyeId !== 'natural') fish.dyeId = raw.dyeId;
+    if (isAccessoryId(raw.accessoryId) && raw.accessoryId !== 'none') fish.accessoryId = raw.accessoryId;
     out.push(fish);
   }
   return out;
@@ -382,6 +388,12 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     snapsWithMythic: int(statsIn.snapsWithMythic, 0, 0)
   };
 
+  // Customization ownership (natural / none always owned)
+  const ownedDyes = idList(p.ownedDyes, isDyeId) as DyeId[];
+  if (!ownedDyes.includes('natural')) ownedDyes.unshift('natural');
+  const ownedAccessories = idList(p.ownedAccessories, isAccessoryId) as AccessoryId[];
+  if (!ownedAccessories.includes('none')) ownedAccessories.unshift('none');
+
   const pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
 
   return {
@@ -420,7 +432,9 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     equippedTitle,
     stats,
     daily: sanitizeDaily(p.daily, now),
-    derby: sanitizeDerby(p.derby, now)
+    derby: sanitizeDerby(p.derby, now),
+    ownedDyes,
+    ownedAccessories
   };
 }
 
