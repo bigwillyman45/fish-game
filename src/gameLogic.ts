@@ -13,6 +13,7 @@ import {
   getNextSkillRank,
   getSkillCap,
   getSkillGainForCatch,
+  ZONE_SKILL_FLOOR,
   createDailyState,
   ensureDerbyWeek,
   getWeekKey
@@ -191,6 +192,7 @@ export function claimDailyReward(save: SaveState): boolean {
 
 export function refreshDerby(save: SaveState, weekKey: string = getWeekKey()): boolean {
   if (save.derby.weekKey === weekKey) return false;
+  claimExpiredDerbyIfNeeded(save, weekKey);
   save.derby = ensureDerbyWeek(save.derby, weekKey);
   return true;
 }
@@ -248,6 +250,23 @@ export function claimDerbyReward(save: SaveState): boolean {
   if (tier.lure) save.lures[tier.lure] = (save.lures[tier.lure] ?? 0) + (tier.lureCount ?? 1);
   save.derby.rewarded = true;
   return true;
+}
+
+/**
+ * If the week rolled over while a finished derby reward was still unclaimed, auto-grant it
+ * so it is never lost. Returns the reward text when something was granted.
+ */
+export function claimExpiredDerbyIfNeeded(save: SaveState, weekKey: string = getWeekKey()): string | null {
+  if (save.derby.weekKey === weekKey) return null;
+  if (!canClaimDerby(save)) return null;
+  const tier = getDerbyTierDef(save.derby.rewardTier);
+  if (!tier) return null;
+  save.pearls += tier.pearls;
+  save.totalPearlsEarned += tier.pearls;
+  if (tier.bait) save.bait = Math.min(MAX_BAIT_STOCK, save.bait + tier.bait);
+  if (tier.lure) save.lures[tier.lure] = (save.lures[tier.lure] ?? 0) + (tier.lureCount ?? 1);
+  save.derby.rewarded = true;
+  return tier.rewardText;
 }
 
 // ---------------------------------------------------------------------------
@@ -367,8 +386,17 @@ export function purchaseAccessory(save: SaveState, id: AccessoryId, fish?: FishI
 export const ENDLESS_REQUIRED_RANK = 2;
 export const ENDLESS_LINE_METERS = 420;
 
-export function canStartEndless(save: Pick<SaveState, 'skillRank'>): boolean {
-  return save.skillRank >= ENDLESS_REQUIRED_RANK;
+/** Endless uses the Deep Trench, so it also requires the Trench's skill and unlock gates. */
+export function canStartEndless(save: Pick<SaveState, 'skillRank' | 'unlockedZones' | 'anglerSkill'>): boolean {
+  return getEndlessLockReason(save) === null;
+}
+
+/** Short player-facing reason the Endless Deep Dive is locked, or null when it is open. */
+export function getEndlessLockReason(save: Pick<SaveState, 'skillRank' | 'unlockedZones' | 'anglerSkill'>): string | null {
+  if (save.skillRank < ENDLESS_REQUIRED_RANK) return 'Expert rank req';
+  if (!save.unlockedZones.includes('trench')) return 'Unlock Deep Trench';
+  if (save.anglerSkill < ZONE_SKILL_FLOOR.trench) return `Skill ${ZONE_SKILL_FLOOR.trench} req`;
+  return null;
 }
 
 /** Endless score: depth plus kept loot (loot is lost when the line snaps). */

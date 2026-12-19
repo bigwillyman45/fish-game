@@ -1,5 +1,5 @@
 import type { FishInstance, SaveState } from '../types';
-import { getBondTier, getTankCapacity, SPECIES_MAP } from './catalog';
+import { getBondTier, getTankCapacity, SPECIES, SPECIES_MAP } from './catalog';
 import { hashString, RARE_MAP } from './fishing';
 
 export const MORPH_LIST = [
@@ -21,8 +21,9 @@ export function recordMorph(save: SaveState, fish: FishInstance) {
   const id = fish.morph ?? 'normal';
   if (!found.includes(id)) found.push(id);
 }
+/** Distinct species x morph pairs discovered, counting only the 26 Field Guide species (named rares/festival fish excluded). */
 export function morphCount(save: SaveState) {
-  return Object.values(save.morphsDiscovered).reduce((sum, ids) => sum + ids.length, 0);
+  return SPECIES.reduce((sum, sp) => sum + (save.morphsDiscovered[sp.id]?.length ?? 0), 0);
 }
 export const WHOPPER_SIZE_FACTOR = 1.15;
 export function isWhopper(records: SaveState['discoveries'], id: string) {
@@ -53,8 +54,13 @@ export interface Egg {
   babyMorph: MorphId;
   babySize: number;
 }
+/** Named rares and festival fish can never breed (nor be copied by breeding). */
+export function isBreedableSpecies(speciesId: string): boolean {
+  const sp = SPECIES_MAP[speciesId];
+  return !!sp && !sp.festival && !RARE_MAP[speciesId];
+}
 export function eligibleParents(save: SaveState, now: number) {
-  return save.tankFish.filter(f => getBondTier(f.xp).tier >= 2 && f.hunger >= 60 &&
+  return save.tankFish.filter(f => isBreedableSpecies(f.speciesId) && getBondTier(f.xp).tier >= 2 && f.hunger >= 60 &&
     now - (f.lastBredAt ?? 0) >= BREED_COOLDOWN_MS &&
     f.uid !== save.breeding?.parentA && f.uid !== save.breeding?.parentB);
 }
@@ -62,7 +68,11 @@ export function breedingDuration(save: SaveState) {
   return BREED_DURATION_MS * (save.activeDecor.includes('seahorse_carousel') ? .75 : 1);
 }
 export function rollEgg(a: FishInstance, b: FishInstance, now: number, duration: number, rng = Math.random): Egg {
-  const babySpeciesId = rng() < .5 ? a.speciesId : b.speciesId;
+  let babySpeciesId = rng() < .5 ? a.speciesId : b.speciesId;
+  if (!isBreedableSpecies(babySpeciesId)) {
+    const alt = babySpeciesId === a.speciesId ? b.speciesId : a.speciesId;
+    babySpeciesId = isBreedableSpecies(alt) ? alt : 'tangerine_clown';
+  }
   const weights = MORPH_LIST.map(m => m.weight + (m.id === 'normal' ? 0 :
     4 * Number(a.morph === m.id) + 4 * Number(b.morph === m.id)));
   let ticket = rng() * weights.reduce((sum, w) => sum + w, 0);
@@ -86,7 +96,8 @@ export function startBreeding(save: SaveState, now: number, rng = Math.random) {
 export function hatchEgg(save: SaveState, now: number, create: (id: string, size: number) => FishInstance) {
   const egg = save.breeding;
   if (!egg || now < egg.readyAt || !hasRoom(save)) return null;
-  const baby = create(egg.babySpeciesId, egg.babySize);
+  const babySpeciesId = isBreedableSpecies(egg.babySpeciesId) ? egg.babySpeciesId : 'tangerine_clown';
+  const baby = create(babySpeciesId, egg.babySize);
   baby.morph = egg.babyMorph;
   baby.hunger = 80;
   baby.xp = 0;

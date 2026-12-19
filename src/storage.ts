@@ -21,6 +21,7 @@ import {
 import {
   BOBBER_MAP,
   DAILY_QUEST_MAP,
+  DERBY_CASTS,
   JUNK_MAP,
   LURE_MAP,
   RARE_MAP,
@@ -30,6 +31,7 @@ import {
   emptyLureInventory,
   ensureDerbyWeek,
   getDateKey,
+  getDerbyTierDef,
   SKILL_RANKS,
   getRankForSkill,
   getWeekKey
@@ -303,10 +305,13 @@ function sanitizeDaily(v: unknown, now: number): DailyState {
   return createDailyState(getDateKey(new Date(now)));
 }
 
-function sanitizeDerby(v: unknown, now: number): DerbyState {
+function sanitizeDerby(
+  v: unknown,
+  now: number
+): { derby: DerbyState; expiredReward: ReturnType<typeof getDerbyTierDef> } {
   const weekKey = getWeekKey(new Date(now));
   if (!isObj(v) || typeof v.weekKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.weekKey)) {
-    return createDerbyState(weekKey, isObj(v) ? int(v.bestScore, 0, 0) : 0);
+    return { derby: createDerbyState(weekKey, isObj(v) ? int(v.bestScore, 0, 0) : 0), expiredReward: null };
   }
   const sane: DerbyState = {
     weekKey: v.weekKey,
@@ -317,7 +322,12 @@ function sanitizeDerby(v: unknown, now: number): DerbyState {
     rewardTier: int(v.rewardTier, 0, 0, 3),
     rewarded: v.rewarded === true
   };
-  return ensureDerbyWeek(sane, weekKey);
+  // A finished but unclaimed reward from an earlier week is auto-granted on load.
+  const expiredReward =
+    sane.weekKey !== weekKey && !sane.active && sane.castsUsed >= DERBY_CASTS && sane.rewardTier > 0 && !sane.rewarded
+      ? getDerbyTierDef(sane.rewardTier)
+      : null;
+  return { derby: ensureDerbyWeek(sane, weekKey), expiredReward };
 }
 
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
@@ -476,16 +486,29 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     breeding = { parentA: e.parentA, parentB: e.parentB, babySpeciesId: e.babySpeciesId,
       babyMorph: e.babyMorph, babySize: num(e.babySize, 1, .75, 1.3), startedAt: e.startedAt, readyAt: e.readyAt };
   }
-  const pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
+  let pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
+  let totalEarned = Math.max(pearls, Math.floor(num(p.totalPearlsEarned, pearls, 0)));
+  let bait = int(p.bait, defaults.bait, 0, MAX_BAIT_STOCK);
+  const food = int(p.food, defaults.food, 0, MAX_FOOD_STOCK);
+
+  // Never lose a finished Pearl Derby reward to the weekly rollover.
+  const derbyResult = sanitizeDerby(p.derby, now);
+  if (derbyResult.expiredReward) {
+    const t = derbyResult.expiredReward;
+    pearls += t.pearls;
+    totalEarned += t.pearls;
+    if (t.bait) bait = Math.min(MAX_BAIT_STOCK, bait + t.bait);
+    if (t.lure) lures[t.lure] = (lures[t.lure] ?? 0) + (t.lureCount ?? 1);
+  }
 
   return {
     version: SAVE_VERSION,
     pearls,
-    totalPearlsEarned: Math.max(pearls, Math.floor(num(p.totalPearlsEarned, pearls, 0))),
+    totalPearlsEarned: totalEarned,
     level: int(p.level, 1, 1, MAX_PLAYER_LEVEL),
     xp: Math.max(0, Math.round(num(p.xp, 0, 0))),
-    bait: int(p.bait, defaults.bait, 0, MAX_BAIT_STOCK),
-    food: int(p.food, defaults.food, 0, MAX_FOOD_STOCK),
+    bait,
+    food,
     stamina: int(p.stamina, defaults.stamina, 0, getMaxStamina(upgrades.stamina)),
     lastStaminaRegenAt: num(p.lastStaminaRegenAt, now, 0),
     lastForageAt: num(p.lastForageAt, 0, 0),
@@ -514,7 +537,7 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     equippedTitle,
     stats,
     daily: sanitizeDaily(p.daily, now),
-    derby: sanitizeDerby(p.derby, now),
+    derby: derbyResult.derby,
     ownedDyes,
     ownedAccessories,
     trophies,

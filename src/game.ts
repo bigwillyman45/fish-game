@@ -56,6 +56,7 @@ import {
   applyLandedBoss,
   canStartEndless,
   claimDerbyReward,
+  claimExpiredDerbyIfNeeded,
   claimMuseumMilestone,
   countDiscoveredSpecies,
   craftTackle,
@@ -64,6 +65,7 @@ import {
   findFishByUid,
   getClamPearlValue,
   getDecorEffect,
+  getEndlessLockReason,
   purchaseAccessory,
   purchaseDye,
   recordLandedCatches,
@@ -498,7 +500,7 @@ export class TideglassGame {
 
   private startEndless(): void {
     if (!canStartEndless(this.save)) {
-      this.ui.showToast('Endless Deep Dive needs Expert rank');
+      this.ui.showToast(`Endless Deep Dive locked: ${getEndlessLockReason(this.save) ?? 'requirements not met'}`);
       return;
     }
     this.beginCast('trench', true);
@@ -575,8 +577,8 @@ export class TideglassGame {
     this.refreshTimedStates();
     const messages: string[] = [];
 
-    // Night Owl: any finished dive (snapped or not) under the Full Moon counts.
-    if (getMoonPhase().id === 'full') this.save.stats.fullMoonDives += 1;
+    // Night Owl: any finished normal-zone dive (snapped or not) under the Full Moon counts; Endless dives do not.
+    if (!result.endless && getMoonPhase().id === 'full') this.save.stats.fullMoonDives += 1;
 
     // Junk salvage is kept even when the line snapped.
     const junk = salvageJunk(this.save, result.junkCatches, this.diveMods?.junkPearlMult ?? 1);
@@ -847,8 +849,12 @@ export class TideglassGame {
       this.dirtySave = true;
     }
     const dailyChanged = refreshDaily(this.save);
-    const derbyChanged = refreshDerby(this.save, getWeekKey());
-    if (dailyChanged || derbyChanged) this.dirtySave = true;
+    // Never lose a finished derby reward to the weekly rollover: auto-claim it first.
+    const weekKey = getWeekKey();
+    const expiredReward = claimExpiredDerbyIfNeeded(this.save, weekKey);
+    if (expiredReward) this.queueToast(`Pearl Derby reward auto-claimed: ${expiredReward}`);
+    const derbyChanged = refreshDerby(this.save, weekKey);
+    if (dailyChanged || derbyChanged || expiredReward) this.dirtySave = true;
   }
 
   private checkAchievements(silent = false): void {

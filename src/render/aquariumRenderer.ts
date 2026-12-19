@@ -7,11 +7,13 @@ import {
   THEME_MAP,
   feedXpFor,
   getBondPearlMultiplier,
+  getCollectionPearlMultiplier,
   getDecorPearlMultiplier,
   getPlayerLevelPearlBonus
 } from '../data/catalog';
 import type { DecorDef, DecorTapResult, FishInstance, SaveState } from '../types';
 import { fishPearlBonus, type MorphId } from '../data/hatchery';
+import { getMuseumTankBonusPct } from '../data/ocean';
 import { getDyedSpecies } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
 import { drawFish } from './fishRenderer';
@@ -515,7 +517,10 @@ export class AquariumScene {
     const usableH = Math.max(120, sandTop - topY - 40);
     const decorMult = getDecorPearlMultiplier(save.activeDecor);
     const levelMult = getPlayerLevelPearlBonus(save.level);
-    const pearlMult = decorMult * levelMult;
+    // Live drops use the same multiplier stack as calculateTankPearlRate (decor, level, collection, museum).
+    const collectionMult = getCollectionPearlMultiplier(save.discoveries);
+    const museumMult = 1 + getMuseumTankBonusPct(save.museumClaimed) / 100;
+    const pearlMult = decorMult * levelMult * collectionMult * museumMult;
     const fishMap = new Map<string, FishInstance>();
     for (const inst of save.tankFish) {
       fishMap.set(inst.uid, inst);

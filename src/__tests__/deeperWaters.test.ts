@@ -52,7 +52,7 @@ import {
   shouldBossAwaken,
   tickBoss
 } from '../data/leviathans';
-import { applyEndlessResult, applyLandedBoss, canStartEndless, craftTackle, getEndlessScore } from '../gameLogic';
+import { applyEndlessResult, applyLandedBoss, canStartEndless, craftTackle, getEndlessLockReason, getEndlessScore } from '../gameLogic';
 import { DiveScene } from '../render/diveRenderer';
 import { migrateSave } from '../storage';
 import { catchOf, freshSave, makeResult } from './helpers';
@@ -303,9 +303,16 @@ describe('Endless Deep Dive', () => {
     expect(s.endlessBest).toBe(250);
   });
 
-  it('requires Expert rank', () => {
-    expect(canStartEndless({ skillRank: 1 })).toBe(false);
-    expect(canStartEndless({ skillRank: 2 })).toBe(true);
+  it('requires Expert rank, the Deep Trench unlock and Trench skill', () => {
+    const base = { skillRank: 2, anglerSkill: 225, unlockedZones: ['shallow', 'trench'] as ('shallow' | 'trench')[] };
+    expect(canStartEndless({ ...base, skillRank: 1 })).toBe(false);
+    expect(canStartEndless({ ...base, unlockedZones: ['shallow'] })).toBe(false);
+    expect(canStartEndless({ ...base, anglerSkill: 224 })).toBe(false);
+    expect(canStartEndless(base)).toBe(true);
+    expect(getEndlessLockReason({ ...base, skillRank: 1 })).toBe('Expert rank req');
+    expect(getEndlessLockReason({ ...base, unlockedZones: ['shallow'] })).toBe('Unlock Deep Trench');
+    expect(getEndlessLockReason({ ...base, anglerSkill: 224 })).toContain('225');
+    expect(getEndlessLockReason(base)).toBeNull();
   });
 });
 

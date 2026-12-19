@@ -33,7 +33,7 @@ import { ACCESSORY_LIST, DYE_LIST, getAccessoryDef, getDyeDef } from '../data/cu
 import type { AccessoryId, DyeId } from '../data/customization';
 import { CRAFT_RECIPES, getCraftCheck } from '../data/crafting';
 import { LEVIATHANS, LEVIATHAN_MAP, getTrophyName } from '../data/leviathans';
-import { ENDLESS_LINE_METERS, ENDLESS_REQUIRED_RANK } from '../gameLogic';
+import { ENDLESS_LINE_METERS, getEndlessLockReason } from '../gameLogic';
 import {
   breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
@@ -145,6 +145,8 @@ export class GameUI {
 
   private lastHudKey = '';
   private lastStateKey = '';
+  /** Stable key + confirm tail of the last actually-rendered tree (used to keep typing/confirm in place). */
+  private renderedHoldBase = '';
   private lastArgs?: Parameters<GameUI['render']>;
   private photoMode = false;
   private confirmReleaseUid: string | null = null;
@@ -355,17 +357,17 @@ export class GameUI {
     }
     this.lastArgs = [save, hud, activeSheet, shopTab, selectedFish, lastResult];
 
-    const baseKey = JSON.stringify({
+    // Stable state = everything the player changed themselves (roster/actions/sheets).
+    // Live state (below) = values that tick on their own: stamina regen, forage timer,
+    // hunger count, egg timer and visitor request status.
+    const stableKey = JSON.stringify({
       m: hud.mode,
       p: hud.pearls,
       lv: hud.level,
       xp: hud.xp,
       b: hud.bait,
       f: hud.food,
-      st: hud.stamina,
       sm: hud.maxStamina,
-      fr: hud.forageCooldownSec <= 0,
-      hfc: hud.hungryFishCount,
       tc: hud.tankCount,
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
@@ -406,9 +408,8 @@ export class GameUI {
       upg: save.upgrades,
       stored: save.storedFish.length,
       hatchery: activeSheet === 'roster' ? [
-        save.breeding?.startedAt, !!save.breeding && Date.now() >= save.breeding.readyAt,
-        hasRoom(save), eligibleParents(save, Date.now()).length, breedingDuration(save),
-        save.visitor?.dateKey, save.visitor?.claimed, isVisitorRequestMet(save)
+        save.breeding?.startedAt, hasRoom(save), breedingDuration(save),
+        save.visitor?.dateKey, save.visitor?.claimed
       ] : null,
       roster: activeSheet === 'roster'
         ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp, f.morph, f.dyeId, f.accessoryId])
@@ -419,18 +420,36 @@ export class GameUI {
         : '',
     });
 
-    // Pending pearls only matter for rebuilds when the tank is idle (showing the Collect pill).
-    const stateKey = baseKey + '|pp:' + (activeSheet || this.isEditingText() ? '' : hud.pendingPearls);
+    const liveKey = JSON.stringify({
+      st: hud.stamina,
+      fr: hud.forageCooldownSec <= 0,
+      hfc: hud.hungryFishCount,
+      eggReady: activeSheet === 'roster' && !!save.breeding && Date.now() >= save.breeding.readyAt,
+      eligible: activeSheet === 'roster' ? eligibleParents(save, Date.now()).length : 0,
+      visitorMet: activeSheet === 'roster' ? isVisitorRequestMet(save) : false
+    });
 
-    // Timer-only updates preserve confirmation. A changed roster or action cancels it.
-    // Compare the base state (without pending pearls) so a pending sale confirmation is
-    // never cancelled by the very act of setting it or by pearl ticks.
-    if (baseKey !== this.lastStateKey) this.confirmReleaseUid = null;
-    this.lastStateKey = baseKey;
-    // While a sale confirmation is pending, pending-pearl ticks must not rebuild the HUD.
-    const key =
-      (this.confirmReleaseUid ? baseKey + '|confirm' : stateKey) + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
+    // Background ticks must never cancel a pending sale/donate confirmation or steal
+    // focus/caret from a text box. Only a real (stable) state change resets the confirm.
+    if (stableKey !== this.lastStateKey) this.confirmReleaseUid = null;
+    this.lastStateKey = stableKey;
+    // While confirming or typing, pending pearls and live ticks are held back from rebuilds.
+    const holdLive = !!this.confirmReleaseUid || this.isEditingText();
+    const holdBase = stableKey + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
+    const ppPart = activeSheet ? '' : String(hud.pendingPearls);
+    const liveKeyFull = stableKey + '|live:' + liveKey + '|pp:' + ppPart + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
+    // Entering typing/confirm mode must not itself trigger a rebuild: if nothing structural changed
+    // since the last actual render, keep the existing tree (and the focused input / pending Sure?).
+    let key: string;
+    if (holdLive && holdBase === this.renderedHoldBase) {
+      key = this.lastHudKey;
+    } else if (holdLive) {
+      key = holdBase;
+    } else {
+      key = liveKeyFull;
+    }
     if (key === this.lastHudKey) {
+      this.renderedHoldBase = holdBase;
       if (activeSheet === 'roster' && save.breeding) this.updateEggTimer(this.root, save.breeding);
       if (hud.mode === 'aquarium') {
         this.updateLiveAquariumTimers(hud);
@@ -439,6 +458,7 @@ export class GameUI {
       return;
     }
     this.lastHudKey = key;
+    this.renderedHoldBase = holdBase;
 
     const scroll = sameSheet ? this.root.querySelector('.sheet-body')?.scrollTop : 0;
     this.root.innerHTML = '';
@@ -967,12 +987,13 @@ export class GameUI {
     }
 
     // Endless Deep Dive
-    const endlessOpen = save.skillRank >= ENDLESS_REQUIRED_RANK;
+    const endlessLockReason = getEndlessLockReason(save);
+    const endlessOpen = endlessLockReason === null;
     const endlessCard = document.createElement('div');
     endlessCard.className = `zone-card endless-card${endlessOpen ? '' : ' zone-locked'}`;
     endlessCard.innerHTML = `
       <div class="card-col">
-        <div class="card-title"><span>Endless Deep Dive</span>${endlessOpen ? '' : '<span class="badge lock-badge">Expert</span>'}</div>
+        <div class="card-title"><span>Endless Deep Dive</span>${endlessOpen ? '' : `<span class="badge lock-badge">${escapeHtml(endlessLockReason)}</span>`}</div>
         <div class="card-desc" style="color:rgba(240,253,255,0.86)">${ENDLESS_LINE_METERS}m of open water, thickening hazards, score = depth + kept loot. One cast.</div>
         <div class="zone-meta"><span>Best score ${save.endlessBest}</span></div>
       </div>
@@ -984,7 +1005,7 @@ export class GameUI {
     if (!endlessOpen) {
       eBtn.className = 'btn btn-ghost';
       eBtn.disabled = true;
-      eBtn.textContent = 'Expert rank req';
+      eBtn.textContent = endlessLockReason ?? 'Locked';
     } else if (noBait) {
       eBtn.className = 'btn btn-ghost';
       eBtn.disabled = true;
@@ -1843,8 +1864,8 @@ export class GameUI {
             <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
             <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
               ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
-            <button type="button" class="btn btn-ghost" data-act="donate" ${canRelease ? '' : 'disabled'}
-              title="Donate to the Harbor Museum: +${getDonatePearls(sp.sellValue)} pearls, +${sp.sellValue} fame">Donate</button>
+            <button type="button" class="btn btn-ghost${confirming ? ' confirm-release' : ''}" data-act="donate" ${canRelease ? '' : 'disabled'}
+              title="Donate to the Harbor Museum: +${getDonatePearls(sp.sellValue)} pearls, +${sp.sellValue} fame">${confirming ? 'Sure? Donate' : 'Donate'}</button>
           </div>
           <div class="nick-row">
             <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${sp.name}" data-nick-input="${uid}">
@@ -1875,6 +1896,11 @@ export class GameUI {
         });
         card.querySelector('[data-act="donate"]')?.addEventListener('click', () => {
           this.confirmReset = false;
+          if (!confirming && fishNeedsReleaseConfirm(f)) {
+            this.confirmReleaseUid = f.uid;
+            this.refresh();
+            return;
+          }
           this.confirmReleaseUid = null;
           this.actions.onDonateFish(f.uid);
         });

@@ -104,11 +104,25 @@ export function getCollectionPearlMultiplier(discoveries: Record<string, Discove
 
 export const BOND_CONFIRM_RELEASE_TIER = 1; // Buddy+ fish need a two-tap release confirm
 
-/** Fish that need a confirm before release: Buddy+ bond, or Rare/Mythic species. */
-export function fishNeedsReleaseConfirm(fish: { xp: number; speciesId: string }): boolean {
+export interface ReleaseConfirmFish {
+  xp: number;
+  speciesId: string;
+  nickname?: string;
+  morph?: string;
+  dyeId?: string;
+  accessoryId?: string;
+}
+
+/**
+ * Fish that need a two-tap confirm before selling or donating: Rare/Mythic species,
+ * Buddy+ bond, Golden/Prismatic morphs, or any fish the player named or dressed up.
+ */
+export function fishNeedsReleaseConfirm(fish: ReleaseConfirmFish): boolean {
   const sp = SPECIES_MAP[fish.speciesId];
   const rare = !!sp && (sp.rarity === 'rare' || sp.rarity === 'mythic');
-  return rare || getBondTier(fish.xp).tier >= BOND_CONFIRM_RELEASE_TIER;
+  const specialMorph = fish.morph === 'golden' || fish.morph === 'prismatic';
+  const personalised = !!(fish.nickname?.trim() || fish.dyeId || fish.accessoryId);
+  return rare || specialMorph || personalised || getBondTier(fish.xp).tier >= BOND_CONFIRM_RELEASE_TIER;
 }
 
 export const RARITY_META: Record<
