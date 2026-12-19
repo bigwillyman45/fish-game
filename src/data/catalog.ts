@@ -1,4 +1,5 @@
 import { RARE_SPECIES } from './fishing';
+import { FESTIVAL_SPECIES } from './ocean';
 import type {
   AbilityUnlock,
   DecorDef,
@@ -920,7 +921,7 @@ export const SPECIES: FishSpecies[] = [
 // Named rares (RARE_SPECIES) are catchable and can live in the tank, but they are
 // not part of the 20-species Field Guide list.
 export const SPECIES_MAP: Record<string, FishSpecies> = Object.fromEntries(
-  [...SPECIES, ...RARE_SPECIES].map((s) => [s.id, s])
+  [...SPECIES, ...RARE_SPECIES, ...FESTIVAL_SPECIES].map((s) => [s.id, s])
 );
 
 export const SUPPLIES: SupplyDef[] = [

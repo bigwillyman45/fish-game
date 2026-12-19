@@ -1,5 +1,6 @@
 import type { Egg, MorphId, Visitor } from './data/hatchery';
 import type { AccessoryId, DyeId } from './data/customization';
+import type { FestivalId, MoonPhaseId } from './data/ocean';
 
 export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral';
 
@@ -51,6 +52,8 @@ export interface FishSpecies {
   note: string;
   /** True for ultra-rare named catches (not part of the 20-species field guide list). */
   namedRare?: boolean;
+  /** True for weekly Tide Festival species (not in the Field Guide, tracked in festivalCatches). */
+  festival?: boolean;
 }
 
 export interface ZoneDef {
@@ -237,6 +240,12 @@ export interface SaveState {
   leviathansDefeated: Record<string, number>;
   crafted: string[];
   endlessBest: number;
+
+  // --- Living Ocean (Drop 3) ---
+  museumFame: number;
+  museumDonated: Record<string, number>;
+  museumClaimed: number[];
+  festivalCatches: Record<string, number>;
 }
 
 export interface DiveCatchItem {
@@ -321,6 +330,8 @@ export interface SaveStats {
   divePearls: number;
   mythicsLanded: number;
   snapsWithMythic: number;
+  festivalCatches: number;
+  fullMoonDives: number;
 }
 
 /** One-cast modifiers derived from the selected lure, equipped bobber and skill. */
@@ -337,6 +348,10 @@ export interface DiveModifiers {
   tugCooldownMult: number;
   /** Extra pearl pools spawned per dive (Tackle Bench). */
   poolBonus: number;
+  /** Added to the named-rare chance (moon phase). */
+  namedRareBonus: number;
+  /** Multiplier on the junk chance (Salvage Tide festival). */
+  junkChanceMult: number;
   /** Endless Deep Dive: fixed 420m line, thickening hazards, no leviathan. */
   endless?: boolean;
 }
@@ -406,4 +421,7 @@ export interface HudSnapshot {
   bossRounds: number;
   /** Seconds left on the current leviathan telegraph (0 when none). */
   bossTelegraphSec: number;
+  // Living Ocean
+  moonPhase: MoonPhaseId;
+  festivalId: FestivalId;
 }

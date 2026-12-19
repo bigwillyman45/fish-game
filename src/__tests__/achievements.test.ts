@@ -34,6 +34,9 @@ const cases: Case[] = [
   { id: 'whopper_hunter', pass: s => SPECIES.slice(0, 5).forEach(sp => {
     s.discoveries[sp.id] = { count: 1, bestSize: 1.15, firstCaughtAt: 1 };
   }) },
+  { id: 'museum_curator', pass: (s) => (s.museumFame = 1800) },
+  { id: 'festival_friend', pass: (s) => (s.stats.festivalCatches = 3) },
+  { id: 'night_owl', pass: (s) => (s.stats.fullMoonDives = 1) },
   { id: 'master_angler', pass: (s) => discoverAll(s) }
 ];
 

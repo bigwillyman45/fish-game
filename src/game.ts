@@ -1,5 +1,6 @@
 import { claimVisitor, createVisitorState, hatchEgg, isWhopper, morphDef, recordMorph, startBreeding, VISITORS } from './data/hatchery';
 import { getDateKey } from './data/fishing';
+import { getMoonPhase, getWeekFestival } from './data/ocean';
 import { audio } from './audio';
 import type { AccessoryId, DyeId } from './data/customization';
 import { CRAFT_MAP } from './data/crafting';
@@ -55,8 +56,10 @@ import {
   applyLandedBoss,
   canStartEndless,
   claimDerbyReward,
+  claimMuseumMilestone,
   countDiscoveredSpecies,
   craftTackle,
+  donateFishToMuseum,
   enterDerbyState,
   findFishByUid,
   getClamPearlValue,
@@ -238,6 +241,8 @@ export class TideglassGame {
         this.dirtySave = true;
         this.syncUI();
       },
+      onDonateFish: (uid) => this.donateFish(uid),
+      onClaimMuseum: (index) => this.claimMuseum(index),
       onRenameFish: (uid, name) => this.renameFish(uid, name),
       onCustomizeFish: (uid) => this.customizeFish(uid),
       onSetFishDye: (uid, id) => this.setFishDye(uid, id),
@@ -570,6 +575,9 @@ export class TideglassGame {
     this.refreshTimedStates();
     const messages: string[] = [];
 
+    // Night Owl: any finished dive (snapped or not) under the Full Moon counts.
+    if (getMoonPhase().id === 'full') this.save.stats.fullMoonDives += 1;
+
     // Junk salvage is kept even when the line snapped.
     const junk = salvageJunk(this.save, result.junkCatches, this.diveMods?.junkPearlMult ?? 1);
     if (junk.count > 0) messages.push(`Salvaged ${junk.count} junk +${junk.pearls} pearls`);
@@ -777,6 +785,29 @@ export class TideglassGame {
     audio.playPearl(2);
     this.ui.showToast(`Sold ${fish.nickname || sp?.name || 'fish'} for +${value} pearls`);
     this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private donateFish(uid: string): void {
+    const res = donateFishToMuseum(this.save, uid);
+    if (!res) return;
+    if (this.selectedFish?.uid === uid) this.selectedFish = null;
+    this.aquarium.clearSelection();
+    this.aquarium.syncFish(this.save);
+    audio.playPearl(2);
+    this.ui.showToast(`Donated ${res.name} to the Harbor Museum (+${res.fame} fame)`);
+    this.dirtySave = true;
+    this.checkAchievements();
+    this.syncUI();
+  }
+
+  private claimMuseum(index: number): void {
+    const m = claimMuseumMilestone(this.save, index);
+    if (!m) return;
+    audio.playPurchase();
+    this.ui.showToast(`Museum reward claimed: ${m.rewardText}`);
+    this.dirtySave = true;
+    this.checkAchievements();
     this.syncUI();
   }
 
@@ -1159,7 +1190,9 @@ export class TideglassGame {
       bossName: diveStats.bossName,
       bossStrikes: diveStats.bossStrikes,
       bossRounds: diveStats.bossRounds,
-      bossTelegraphSec: diveStats.bossTelegraphSec
+      bossTelegraphSec: diveStats.bossTelegraphSec,
+      moonPhase: getMoonPhase().id,
+      festivalId: getWeekFestival().id
     };
   }
 

@@ -1,4 +1,5 @@
 import { getCraftedModifiers } from './crafting';
+import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getWeekFestival } from './ocean';
 import type {
   BobberId,
   DailyQuestId,
@@ -320,22 +321,33 @@ export function getBaseEffectiveSkill(save: Pick<SaveState, 'anglerSkill' | 'lev
   return clampSkill(save.anglerSkill) + getRodSkillBonus(save.level);
 }
 
-/** One-cast modifiers from skill, selected lure and equipped bobber. */
-export function buildDiveModifiers(save: SaveState): DiveModifiers {
+/** One-cast modifiers from skill, selected lure, equipped bobber, crafted tackle, moon, festival and museum. */
+export function buildDiveModifiers(save: SaveState, date: Date = new Date()): DiveModifiers {
   const lure = getEquippedLureDef(save);
   const bob = getEquippedBobberDef(save);
   const craft = getCraftedModifiers(save.crafted);
+  const moon = getMoonPhase(date);
+  const festival = getWeekFestival(date);
+  const museumPct = getMuseumDiveBonusPct(save.museumClaimed);
   return {
     effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0),
-    luckLevels: (lure?.luckLevels ?? 0) + craft.luckLevels,
+    luckLevels: (lure?.luckLevels ?? 0) + craft.luckLevels + moon.luckLevels + getMuseumLuckBonus(save.museumClaimed),
     depthBonusMeters: (lure?.depthBonusM ?? 0) + craft.depthBonusMeters,
-    pearlMult: (lure?.pearlMult ?? 1) * bob.divePearlMult * craft.pearlMult,
+    pearlMult:
+      (lure?.pearlMult ?? 1) *
+      bob.divePearlMult *
+      craft.pearlMult *
+      moon.pearlMult *
+      (festival.id === 'meteor_shower' ? 1.15 : 1) *
+      (1 + museumPct / 100),
     pearlRadiusMult: bob.pearlRadiusMult,
     hazardRadiusMult: bob.hazardRadiusMult,
     shieldBonus: bob.shieldBonus,
-    junkPearlMult: bob.junkPearlMult,
+    junkPearlMult: bob.junkPearlMult * moon.junkPearlMult * (festival.id === 'salvage_tide' ? 2 : 1),
     tugCooldownMult: craft.tugCooldownMult,
-    poolBonus: craft.poolBonus
+    poolBonus: craft.poolBonus + (festival.id === 'jelly_bloom' ? 1 : 0),
+    namedRareBonus: moon.namedRareBonus,
+    junkChanceMult: festival.id === 'salvage_tide' ? 1.5 : 1
   };
 }
 
@@ -349,7 +361,9 @@ export const DEFAULT_DIVE_MODIFIERS: DiveModifiers = {
   shieldBonus: 0,
   junkPearlMult: 1,
   tugCooldownMult: 1,
-  poolBonus: 0
+  poolBonus: 0,
+  namedRareBonus: 0,
+  junkChanceMult: 1
 };
 
 // ===========================================================================

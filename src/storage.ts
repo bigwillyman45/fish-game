@@ -35,6 +35,7 @@ import {
   getWeekKey
 } from './data/fishing';
 import { CRAFT_MAP } from './data/crafting';
+import { MUSEUM_MILESTONES, getMuseumTankBonusPct, isFestivalSpeciesId } from './data/ocean';
 import { isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
 import type { AccessoryId, DyeId } from './data/customization';
@@ -138,7 +139,9 @@ export function createDefaultSave(): SaveState {
       junkLanded: 0,
       divePearls: 0,
       mythicsLanded: 0,
-      snapsWithMythic: 0
+      snapsWithMythic: 0,
+      festivalCatches: 0,
+      fullMoonDives: 0
     },
     daily: createDailyState(),
     derby: createDerbyState(),
@@ -147,7 +150,11 @@ export function createDefaultSave(): SaveState {
     trophies: {},
     leviathansDefeated: {},
     crafted: [],
-    endlessBest: 0
+    endlessBest: 0,
+    museumFame: 0,
+    museumDonated: {},
+    museumClaimed: [],
+    festivalCatches: {}
   };
 }
 
@@ -190,7 +197,8 @@ export function calculateTankPearlRate(save: SaveState): number {
   const decorMult = getDecorPearlMultiplier(save.activeDecor);
   const lvlMult = getPlayerLevelPearlBonus(save.level);
   const collectionMult = getCollectionPearlMultiplier(save.discoveries);
-  return Math.round(base * decorMult * lvlMult * collectionMult * 10) / 10;
+  const museumMult = 1 + getMuseumTankBonusPct(save.museumClaimed) / 100;
+  return Math.round(base * decorMult * lvlMult * collectionMult * museumMult * 10) / 10;
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +412,9 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     junkLanded: int(statsIn.junkLanded, 0, 0),
     divePearls: int(statsIn.divePearls, 0, 0),
     mythicsLanded: int(statsIn.mythicsLanded, 0, 0),
-    snapsWithMythic: int(statsIn.snapsWithMythic, 0, 0)
+    snapsWithMythic: int(statsIn.snapsWithMythic, 0, 0),
+    festivalCatches: int(statsIn.festivalCatches, 0, 0),
+    fullMoonDives: int(statsIn.fullMoonDives, 0, 0)
   };
 
   // Customization ownership (natural / none always owned)
@@ -418,6 +428,20 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const leviathansDefeated = sanitizeCountMap(p.leviathansDefeated, (id) => !!LEVIATHAN_MAP[id]);
   const crafted = idList(p.crafted, (id) => !!CRAFT_MAP[id]);
   const endlessBest = int(p.endlessBest, 0, 0);
+
+  // Living Ocean (Drop 3)
+  const museumFame = int(p.museumFame, 0, 0);
+  const museumDonated = sanitizeCountMap(p.museumDonated, (id) => Object.hasOwn(SPECIES_MAP, id));
+  const museumClaimed: number[] = [];
+  if (Array.isArray(p.museumClaimed)) {
+    for (const i of p.museumClaimed) {
+      if (typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < MUSEUM_MILESTONES.length && !museumClaimed.includes(i)) {
+        museumClaimed.push(i);
+      }
+    }
+    museumClaimed.sort((a, b) => a - b);
+  }
+  const festivalCatches = sanitizeCountMap(p.festivalCatches, isFestivalSpeciesId);
 
   const discoveries = sanitizeDiscoveries(p.discoveries, now);
   const morphsDiscovered: SaveState['morphsDiscovered'] = {};
@@ -496,7 +520,11 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     trophies,
     leviathansDefeated,
     crafted,
-    endlessBest
+    endlessBest,
+    museumFame,
+    museumDonated,
+    museumClaimed,
+    festivalCatches
   };
 }
 
