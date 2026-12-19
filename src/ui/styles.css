@@ -836,3 +836,117 @@ body {
   background: var(--accent-aqua);
   box-shadow: 0 0 6px rgba(85, 230, 224, 0.6);
 }
+
+/* Aquarium controls */
+.hud-top-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-inline: 10px;
+}
+
+.hud-row, .resource-row, .level-badge, .skill-pill, .res-pill, .photo-bar, .nick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-top-stacked button, .photo-bar, .nick-input {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.level-badge, .res-pill, .skill-pill, .photo-bar, .equipped-title {
+  border-radius: 22px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  color: var(--text-main);
+  font: 600 12px var(--font-display);
+  padding: 6px 10px;
+}
+
+.level-badge { margin-right: auto; }
+.level-pill { border: 1px solid; border-radius: 14px; padding: 3px 7px; }
+.level-xp-col { min-width: 90px; }
+.level-xp-text, .res-sub { font-size: 10px; }
+.resource-row { flex-wrap: wrap; gap: 4px; }
+.res-pill { flex: auto; justify-content: center; gap: 3px; padding: 6px 5px; }
+.res-pearl { width: 11px; height: 11px; }
+.res-empty, .rate-dim { color: var(--accent-coral); }
+.res-hungry-dot { width: 6px; height: 6px; background: var(--accent-coral); border-radius: 50%; }
+.skill-pill { text-align: left; flex-shrink: 0; gap: 2px; }
+.skill-pill svg { color: var(--accent-aqua); }
+.skill-train-hint {
+  margin-left: 5px;
+  color: #193646;
+  background: var(--accent-gold);
+  border-radius: 12px;
+  padding: 3px 6px;
+}
+.equipped-title { color: var(--accent-gold); font-size: 11px; }
+
+.level-xp-bar, .skill-bar, .bond-bar, .hunger-bar-wrap {
+  display: block;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(1, 16, 31, .55);
+}
+.level-xp-fill, .skill-bar span, .bond-bar span, .hunger-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-aqua);
+  border-radius: inherit;
+}
+.skill-bar { margin-top: 3px; }
+.bond-bar span { background: var(--accent-gold); }
+.bond-badge { color: var(--accent-gold); font-size: 11px; margin: 4px 0; }
+.fish-popover { max-width: min(215px, 55%); overflow-wrap: anywhere; }
+#ui-layer.photo-mode { align-items: center; justify-content: flex-end; }
+.photo-bar { margin-bottom: calc(18px + var(--safe-bottom)); padding: 6px; border-radius: 28px; }
+
+/* Angler and Tide Log */
+.sheet-body { min-height: 0; }
+.sheet-body > * { flex-shrink: 0; }
+.tabs-5 { grid-template-columns: 1.2fr .8fr 1fr .9fr 1.1fr; gap: 2px; }
+.tabs-5 .tab-btn { font-size: 12px; padding: 10px 1px; }
+.log-card { flex-wrap: wrap; gap: 7px; }
+.log-card .card-title, .log-card .card-desc { width: 100%; }
+.log-card .card-desc { line-height: 1.45; }
+.log-card .skill-bar { height: 7px; margin: 6px 0; }
+.log-card .btn { flex: auto; font-size: 12px; padding-inline: 9px; }
+.log-card.locked { background: rgba(0, 15, 32, .22); color: var(--text-muted); }
+.selected-gear { border-color: var(--accent-aqua); background: rgba(85, 230, 224, .1); }
+.rank-note { color: var(--accent-gold); margin-top: 5px; }
+.zone-section-title { flex-wrap: wrap; gap: 5px; }
+.zone-section-title small { color: var(--accent-mint); font-size: 11px; }
+.zone-card .btn { white-space: normal; max-width: 106px; }
+
+/* Tank and cove */
+.roster-card {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 9px;
+  padding: 12px;
+}
+.roster-card img { width: 100%; object-fit: contain; }
+.roster-card .card-title { overflow-wrap: anywhere; flex-wrap: wrap; }
+.roster-card .btn { font-size: 12px; padding: 9px; }
+.fish-actions { display: grid; gap: 6px; }
+.nick-row { grid-column: 1 / -1; }
+.nick-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border);
+  background: rgba(0, 15, 32, .32);
+  color: var(--text-main);
+  font: 16px var(--font-body);
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.nick-input::placeholder { color: var(--text-muted); }
+.nick-input:focus { outline: 2px solid var(--accent-aqua); }
+.btn.confirm-release { background: #a52043; color: white; box-shadow: 0 0 0 2px #ffadc2; }
