@@ -27,6 +27,13 @@ const cases: Case[] = [
   { id: 'derby_champion', pass: (s) => (s.derby.rewardTier = 3) },
   { id: 'leviathan_slayer', pass: (s) => (s.leviathansDefeated['leviathan_kelp'] = 1) },
   { id: 'endless_diver', pass: (s) => (s.endlessBest = 300) },
+  { id: 'first_hatch', pass: s => s.stats.eggsHatched++ },
+  { id: 'morph_collector', pass: s => SPECIES.slice(0, 6).forEach(sp => {
+    s.morphsDiscovered[sp.id] = ['normal', 'neon'];
+  }) },
+  { id: 'whopper_hunter', pass: s => SPECIES.slice(0, 5).forEach(sp => {
+    s.discoveries[sp.id] = { count: 1, bestSize: 1.15, firstCaughtAt: 1 };
+  }) },
   { id: 'master_angler', pass: (s) => discoverAll(s) }
 ];
 

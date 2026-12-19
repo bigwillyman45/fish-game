@@ -7,6 +7,32 @@ afterEach(() => {
 });
 
 describe('migrateSave', () => {
+  it('repairs malformed hatchery fields and restores daily visitor data', () => {
+    const s = migrateSave({
+      tankFish: [{ uid: 'a', speciesId: 'tangerine_clown', morph: 'bogus', lastBredAt: -1 }],
+      morphsDiscovered: { tangerine_clown: ['neon', 'neon', 'foo'], bogus: ['pastel'] },
+      visitor: { dateKey: 'yesterday', claimed: true, rewardPearls: 999 },
+      postcards: { marina: 2, pell: -3, bogus: 99 }, breeding: { readyAt: 0 }
+    });
+    expect(s.morphsDiscovered).toEqual({ tangerine_clown: ['neon', 'normal'] });
+    expect(s.tankFish[0].morph).toBeUndefined();
+    expect(s.tankFish[0].lastBredAt).toBe(0);
+    expect(s.breeding).toBeNull();
+    expect(s.visitor?.claimed).toBe(false);
+    expect(s.postcards).toEqual({ marina: 2 });
+    expect(s.stats).toMatchObject({ eggsHatched: 0, visitorTips: 0, fishDonated: 0 });
+  });
+
+  it('preserves a ready egg without parents and same-day claim across reload', () => {
+    const s = createDefaultSave();
+    s.visitor!.claimed = true;
+    s.breeding = { parentA: 'gone', parentB: 'sold', startedAt: 1, readyAt: 0,
+      babySpeciesId: 'tangerine_clown', babySize: 1.2, babyMorph: 'golden' };
+    const loaded = migrateSave(JSON.parse(JSON.stringify(s)));
+    expect(loaded.breeding).toEqual(s.breeding);
+    expect(loaded.visitor?.claimed).toBe(true);
+  });
+
   const NOW = new Date(2026, 5, 17, 12).getTime();
 
   it('upgrades an old v3 save and keeps its progress', () => {

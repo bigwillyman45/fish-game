@@ -900,11 +900,12 @@ function drawSeaDragon(
 export function getFishThumbnail(
   species: FishSpecies,
   unlocked = true,
-  custom?: { dyeId?: DyeId; accessoryId?: AccessoryId }
+  custom?: { morphId?: string; dyeId?: DyeId; accessoryId?: AccessoryId }
 ): string {
+  const morphId = unlocked ? custom?.morphId : undefined;
   const dyeId = unlocked ? custom?.dyeId : undefined;
   const accessoryId = unlocked ? custom?.accessoryId : undefined;
-  const key = `${species.id}_${unlocked ? 'u' : 'l'}_${dyeId ?? 'natural'}_${accessoryId ?? 'none'}`;
+  const key = `${species.id}_${unlocked ? 'u' : 'l'}_${morphId ?? 'normal'}_${dyeId ?? 'natural'}_${accessoryId ?? 'none'}`;
   const cached = thumbCache.get(key);
   if (cached) return cached;
 
@@ -914,7 +915,7 @@ export function getFishThumbnail(
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const scale = species.shape === 'betta' || species.shape === 'dragon' ? 1.0 : 1.18;
-    drawFish(ctx, getDyedSpecies(species, dyeId), {
+    drawFish(ctx, getDyedSpecies(species, dyeId, morphId), {
       x: species.shape === 'betta' || species.shape === 'dragon' ? 72 : 66,
       y: 48,
       scale,

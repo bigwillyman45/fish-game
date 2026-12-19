@@ -1119,6 +1119,18 @@ export const DECOR_ITEMS: DecorDef[] = [
     pearlBonusPct: 35,
     requiredLevel: 38,
     description: 'Humming prism cluster from deep waters (+35% pearls).'
+  },
+  {
+    id: 'seahorse_carousel', name: 'Seahorse Carousel', kind: 'carousel', layer: 'front',
+    cost: 700, defaultX: .5, scale: .95, requiredLevel: 40, pearlBonusPct: 8,
+    primaryColor: '#f47987', secondaryColor: '#ffdb85',
+    description: '+8% pearls and 25% faster breeding while placed.'
+  },
+  {
+    id: 'music_shell', name: 'Music Shell', kind: 'shell', layer: 'mid',
+    cost: 560, defaultX: .6, scale: .9, requiredLevel: 36, pearlBonusPct: 5,
+    primaryColor: '#ffe1c8', secondaryColor: '#d57196',
+    description: 'Tap for a tune. +5% pearls while placed.'
   }
 ];
 
@@ -1178,6 +1190,12 @@ export const THEMES: ThemeDef[] = [
     rayColor: 'rgba(126, 224, 255, 0.13)',
     requiredLevel: 28,
     description: 'Deep lantern night that makes glowing fish pop!'
+  },
+  {
+    id: 'coral_court', name: 'Coral Court', cost: 1150, requiredLevel: 40,
+    waterTop: '#5b3bb5', waterMid: '#3a2a86', waterBottom: '#1b1650',
+    sandTop: '#e6c9ee', sandBottom: '#9a78c9', rayColor: 'rgba(255,214,246,0.16)',
+    description: 'Violet dusk falls over lavender sands.'
   }
 ];
 

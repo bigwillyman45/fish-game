@@ -1,3 +1,4 @@
+import { morphDef } from './hatchery';
 import type { FishSpecies } from '../types';
 
 export type DyeId = 'natural' | 'sunset' | 'seafoam' | 'orchid' | 'gilded' | 'frost' | 'midnight';
@@ -136,13 +137,7 @@ export function transformHex(hex: string, t: ColorTransform): string {
 
 const dyedCache = new Map<string, FishSpecies>();
 
-/** Species recoloured with a dye (memoised). Natural/missing/unknown returns the same object. */
-export function getDyedSpecies(species: FishSpecies, dyeId?: string | null): FishSpecies {
-  if (!isDyeId(dyeId) || dyeId === 'natural') return species;
-  const key = `${species.id}|${dyeId}`;
-  const hit = dyedCache.get(key);
-  if (hit) return hit;
-  const t = DYE_MAP[dyeId];
+function recolor(species: FishSpecies, t: ColorTransform): FishSpecies {
   const out: FishSpecies = {
     ...species,
     bodyColor: transformHex(species.bodyColor, t),
@@ -151,11 +146,22 @@ export function getDyedSpecies(species: FishSpecies, dyeId?: string | null): Fis
     patternColor: transformHex(species.patternColor, t)
   };
   if (species.glowColor) out.glowColor = transformHex(species.glowColor, t);
-  dyedCache.set(key, out);
   return out;
 }
 
-/** Applies a fish's appearance to its species. Drop 2 extends this to apply morphs first. */
+export function getDyedSpecies(species: FishSpecies, dyeId?: string | null, morphId?: string): FishSpecies {
+  const morph = morphDef(morphId);
+  const dye = getDyeDef(dyeId);
+  if (morph.id === 'normal' && dye.id === 'natural') return species;
+  const key = `${species.id}|${morph.id}|${dye.id}`;
+  const hit = dyedCache.get(key);
+  if (hit) return hit;
+  const base = morph.id === 'normal' ? species : recolor(species, morph);
+  const result = dye.id === 'natural' ? base : recolor(base, dye);
+  dyedCache.set(key, result);
+  return result;
+}
+
 export function getAppearanceSpecies(species: FishSpecies, appearance: FishAppearance): FishSpecies {
-  return getDyedSpecies(species, appearance.dyeId);
+  return getDyedSpecies(species, appearance.dyeId, appearance.morphId);
 }

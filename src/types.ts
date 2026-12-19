@@ -1,3 +1,4 @@
+import type { Egg, MorphId, Visitor } from './data/hatchery';
 import type { AccessoryId, DyeId } from './data/customization';
 
 export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral';
@@ -79,6 +80,8 @@ export interface ZoneDef {
 export type DecorLayer = 'back' | 'mid' | 'front';
 
 export type DecorKind =
+  | 'carousel'
+  | 'shell'
   | 'kelp'
   | 'coral_fan'
   | 'brain_coral'
@@ -162,6 +165,8 @@ export interface FishInstance {
   uid: string;
   speciesId: string;
   nickname?: string;
+  morph?: MorphId;
+  lastBredAt?: number;
   dyeId?: DyeId;
   accessoryId?: AccessoryId;
   sizeFactor: number;
@@ -215,6 +220,10 @@ export interface SaveState {
   junkCaught: Record<string, number>;
   achievements: Record<string, number>; // achievement id -> unlocked timestamp
   equippedTitle: string | null; // title id (achievement id that grants the title)
+  morphsDiscovered: Record<string, MorphId[]>;
+  breeding: Egg | null;
+  visitor: Visitor | null;
+  postcards: Record<string, number>;
   stats: SaveStats;
   daily: DailyState;
   derby: DerbyState;
@@ -304,6 +313,9 @@ export interface DerbyState {
 }
 
 export interface SaveStats {
+  eggsHatched: number;
+  visitorTips: number;
+  fishDonated: number;
   fishLanded: number;
   junkLanded: number;
   divePearls: number;
@@ -329,7 +341,7 @@ export interface DiveModifiers {
   endless?: boolean;
 }
 
-export type DecorTapEffect = 'pearl' | 'bloom' | 'bubbles' | 'sparkle';
+export type DecorTapEffect = 'tune' | 'pearl' | 'bloom' | 'bubbles' | 'sparkle';
 
 export interface DecorTapResult {
   triggered: boolean;

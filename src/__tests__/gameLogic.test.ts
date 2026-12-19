@@ -197,7 +197,9 @@ describe('decor helpers', () => {
     expect(getDecorEffect('anemone')).toBe('bloom');
     expect(getDecorEffect('volcano')).toBe('bubbles');
     expect(getDecorEffect('ruins')).toBe('sparkle');
-    expect(DECOR_COOLDOWN_SEC).toEqual({ pearl: 45, bloom: 60, bubbles: 15, sparkle: 15 });
+    expect(getDecorEffect('shell')).toBe('tune');
+    expect(getDecorEffect('carousel')).toBe('bloom');
+    expect(DECOR_COOLDOWN_SEC).toEqual({ tune: 20, pearl: 45, bloom: 60, bubbles: 15, sparkle: 15 });
   });
 
   it('clamps clam pearl value', () => {

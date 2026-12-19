@@ -1,3 +1,5 @@
+import { claimVisitor, createVisitorState, hatchEgg, isWhopper, morphDef, recordMorph, startBreeding, VISITORS } from './data/hatchery';
+import { getDateKey } from './data/fishing';
 import { audio } from './audio';
 import type { AccessoryId, DyeId } from './data/customization';
 import { CRAFT_MAP } from './data/crafting';
@@ -210,6 +212,32 @@ export class TideglassGame {
       onEnterDerby: () => this.enterDerby(),
       onClaimDerby: () => this.claimDerby(),
       onEquipTitle: (id) => this.equipTitle(id),
+      onStartBreeding: () => {
+        if (!startBreeding(this.save, Date.now())) return;
+        audio.playBubble(1.2);
+        this.queueToast('An egg appeared in the hatchery!');
+        this.dirtySave = true;
+        this.syncUI();
+      },
+      onHatchEgg: () => {
+        const baby = hatchEgg(this.save, Date.now(), createFishInstance);
+        if (!baby) return;
+        this.aquarium.syncFish(this.save);
+        audio.playPearl(3);
+        this.queueToast(`Egg hatched! A ${morphDef(baby.morph).name} ${SPECIES_MAP[baby.speciesId].name} joined the tank.`);
+        this.dirtySave = true;
+        this.checkAchievements();
+        this.syncUI();
+      },
+      onClaimVisitor: () => {
+        this.refreshTimedStates();
+        const v = this.save.visitor;
+        if (!v || !claimVisitor(this.save)) return;
+        audio.playPearl(2);
+        this.queueToast(`${VISITORS.find(item => item.id === v.visitorId)?.name} loved the tank! Tip: +${v.rewardPearls} pearls`);
+        this.dirtySave = true;
+        this.syncUI();
+      },
       onRenameFish: (uid, name) => this.renameFish(uid, name),
       onCustomizeFish: (uid) => this.customizeFish(uid),
       onSetFishDye: (uid, id) => this.setFishDye(uid, id),
@@ -552,7 +580,14 @@ export class TideglassGame {
       this.save.pearls += totalPearls;
       this.save.totalPearlsEarned += totalPearls;
       this.save.divesCompleted += 1;
+      const candidates = new Set(result.catches.map(c => c.speciesId)
+        .filter(id => !isWhopper(this.save.discoveries, id)));
       recordLandedCatches(this.save, result, now);
+      for (const id of candidates) {
+        if (isWhopper(this.save.discoveries, id)) {
+          messages.push(`Whopper! ${SPECIES_MAP[id].name} reached ${this.save.discoveries[id].bestSize.toFixed(2)}× · +2% pearls for this species.`);
+        }
+      }
 
       if (bossDef && applyLandedBoss(this.save, bossDef.id)) {
         messages.push(`Leviathan landed! Trophy: ${bossDef.trophyName}`);
@@ -572,6 +607,7 @@ export class TideglassGame {
       const capacity = getTankCapacity(this.save.upgrades.capacity);
       for (const item of result.catches) {
         const inst = createFishInstance(item.speciesId, item.sizeFactor);
+        recordMorph(this.save, inst);
         if (this.save.tankFish.length < capacity) {
           this.save.tankFish.push(inst);
           item.addedToTank = true;
@@ -774,6 +810,11 @@ export class TideglassGame {
   }
 
   private refreshTimedStates(): void {
+    const today = getDateKey();
+    if (this.save.visitor?.dateKey !== today) {
+      this.save.visitor = createVisitorState(today);
+      this.dirtySave = true;
+    }
     const dailyChanged = refreshDaily(this.save);
     const derbyChanged = refreshDerby(this.save, getWeekKey());
     if (dailyChanged || derbyChanged) this.dirtySave = true;
@@ -962,6 +1003,8 @@ export class TideglassGame {
     const result: DecorTapResult = { triggered: true, effect };
     if (effect === 'pearl') {
       result.pearlValue = getClamPearlValue(calculateTankPearlRate(this.save));
+    } else if (effect === 'tune') {
+      [1, 1.25, 1.5].forEach((pitch, i) => window.setTimeout(() => audio.playBubble(pitch), i * 140));
     } else if (effect === 'bloom') {
       for (const f of this.save.tankFish) f.hunger = Math.min(100, f.hunger + 5);
       this.dirtySave = true;
@@ -1012,6 +1055,11 @@ export class TideglassGame {
       panel.appendChild(btn);
     };
 
+    add('Hatch Egg Now', () => {
+      if (!this.save.breeding) return 'No egg';
+      this.save.breeding.readyAt = 0;
+      return 'Ready to hatch!';
+    });
     add('+100 Pearls', () => {
       this.save.pearls += 100;
       this.save.totalPearlsEarned += 100;
