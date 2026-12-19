@@ -1,6 +1,8 @@
 // Living Ocean (Drop 3): moon phases, weekly Tide Festivals, species mastery stars
-// and the Harbor Museum. Pure module: imports types only (never the catalog).
-import type { FishSpecies } from '../types';
+// and the Harbor Museum. Plus Drop 6: hourly weather, expanded festivals and the
+// Festival Token Stall. Pure module: imports types only (never the catalog).
+import type { DiveResult, FishSpecies, LureId } from '../types';
+import type { AccessoryId, DyeId } from './customization';
 
 // ---------------------------------------------------------------------------
 // Moon phases
@@ -67,10 +69,137 @@ export function describeMoon(m: MoonPhaseDef): string {
 }
 
 // ---------------------------------------------------------------------------
+// Hourly Ocean Weather (Drop 6)
+// ---------------------------------------------------------------------------
+
+export type WeatherId = 'sunburst' | 'reef_drizzle' | 'biolum_fog' | 'spring_tide' | 'starfall';
+
+export interface WeatherDef {
+  id: WeatherId;
+  name: string;
+  shortName: string;
+  icon: string;
+  pearlMult: number;
+  xpMult: number;
+  luckLevels: number;
+  poolBonus: number;
+  depthBonusMeters: number;
+  namedRareBonus: number;
+  sizeBonus: number;
+}
+
+export const WEATHERS: WeatherDef[] = [
+  {
+    id: 'sunburst',
+    name: 'Sunburst',
+    shortName: 'Sunburst',
+    icon: '☀️',
+    pearlMult: 1,
+    xpMult: 1.1,
+    luckLevels: 0,
+    poolBonus: 0,
+    depthBonusMeters: 0,
+    namedRareBonus: 0,
+    sizeBonus: 0
+  },
+  {
+    id: 'reef_drizzle',
+    name: 'Reef Drizzle',
+    shortName: 'Drizzle',
+    icon: '🌧️',
+    pearlMult: 1,
+    xpMult: 1,
+    luckLevels: 0,
+    poolBonus: 1,
+    depthBonusMeters: 0,
+    namedRareBonus: 0,
+    sizeBonus: 0.05
+  },
+  {
+    id: 'biolum_fog',
+    name: 'Biolum Fog',
+    shortName: 'Biolum Fog',
+    icon: '🌫️',
+    pearlMult: 1,
+    xpMult: 1,
+    luckLevels: 1,
+    poolBonus: 0,
+    depthBonusMeters: 0,
+    namedRareBonus: 0.004,
+    sizeBonus: 0
+  },
+  {
+    id: 'spring_tide',
+    name: 'Spring Tide',
+    shortName: 'Spring Tide',
+    icon: '🌊',
+    pearlMult: 1.08,
+    xpMult: 1,
+    luckLevels: 0,
+    poolBonus: 0,
+    depthBonusMeters: 6,
+    namedRareBonus: 0,
+    sizeBonus: 0
+  },
+  {
+    id: 'starfall',
+    name: 'Starfall',
+    shortName: 'Starfall',
+    icon: '🌠',
+    pearlMult: 1.12,
+    xpMult: 1.1,
+    luckLevels: 0,
+    poolBonus: 0,
+    depthBonusMeters: 0,
+    namedRareBonus: 0,
+    sizeBonus: 0
+  }
+];
+
+export const WEATHER_MAP: Record<WeatherId, WeatherDef> = Object.fromEntries(
+  WEATHERS.map((w) => [w.id, w])
+) as Record<WeatherId, WeatherDef>;
+
+export function isWeatherId(v: unknown): v is WeatherId {
+  return typeof v === 'string' && Object.hasOwn(WEATHER_MAP, v);
+}
+
+export function getOceanWeatherIndex(date: Date = new Date()): number {
+  const hourNum = Math.floor(
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours()) / 3600000
+  );
+  const n = WEATHERS.length;
+  return ((hourNum % n) + n) % n;
+}
+
+export function getOceanWeather(date: Date = new Date()): WeatherDef {
+  return WEATHERS[getOceanWeatherIndex(date)];
+}
+
+/** Short player-facing effect line for a weather condition. */
+export function describeWeather(w: WeatherDef): string {
+  const parts: string[] = [];
+  if (w.pearlMult !== 1) parts.push(`dive pearls x${w.pearlMult.toFixed(2)}`);
+  if (w.xpMult !== 1) parts.push(`+${Math.round((w.xpMult - 1) * 100)}% dive XP`);
+  if (w.luckLevels > 0) parts.push(`+${w.luckLevels} luck level${w.luckLevels > 1 ? 's' : ''}`);
+  if (w.poolBonus > 0) parts.push(`+${w.poolBonus} pearl pool${w.poolBonus > 1 ? 's' : ''} per dive`);
+  if (w.depthBonusMeters > 0) parts.push(`+${w.depthBonusMeters}m depth`);
+  if (w.namedRareBonus > 0) parts.push(`+${(w.namedRareBonus * 100).toFixed(1)}% named rare chance`);
+  if (w.sizeBonus > 0) parts.push(`+${Math.round(w.sizeBonus * 100)}% fish size`);
+  return parts.length ? parts.join(', ') : 'No special effect.';
+}
+
+// ---------------------------------------------------------------------------
 // Weekly Tide Festival
 // ---------------------------------------------------------------------------
 
-export type FestivalId = 'jelly_bloom' | 'meteor_shower' | 'salvage_tide';
+export type FestivalId =
+  | 'jelly_bloom'
+  | 'meteor_shower'
+  | 'salvage_tide'
+  | 'coral_spawning'
+  | 'abyssal_aurora'
+  | 'crab_migration';
 
 export interface FestivalDef {
   id: FestivalId;
@@ -84,12 +213,19 @@ export interface FestivalDef {
 export const FESTIVALS: FestivalDef[] = [
   { id: 'jelly_bloom', name: 'Jellyfish Bloom', shortName: 'Jelly Bloom', icon: '🪼', boon: '+1 pearl pool per dive', speciesId: 'moon_jelly' },
   { id: 'meteor_shower', name: 'Meteor Shower', shortName: 'Meteors', icon: '☄️', boon: 'Dive pearls x1.15', speciesId: 'star_fry' },
-  { id: 'salvage_tide', name: 'Salvage Tide', shortName: 'Salvage', icon: '⚓', boon: 'Junk pearls x2, junk chance x1.5', speciesId: 'cog_crab' }
+  { id: 'salvage_tide', name: 'Salvage Tide', shortName: 'Salvage', icon: '⚓', boon: 'Junk pearls x2, junk chance x1.5', speciesId: 'cog_crab' },
+  { id: 'coral_spawning', name: 'Coral Spawning', shortName: 'Spawning', icon: '🪸', boon: '+1 luck level & +10% fish size', speciesId: 'polyp_sprite' },
+  { id: 'abyssal_aurora', name: 'Abyssal Aurora', shortName: 'Aurora', icon: '🌌', boon: '+15% dive XP & +0.5% named rare chance', speciesId: 'aurora_kite' },
+  { id: 'crab_migration', name: 'Crab Migration', shortName: 'Crab March', icon: '🦀', boon: 'Steady Line +1.0s & +2 Festival Tokens on dives', speciesId: 'march_shell' }
 ];
 
 export const FESTIVAL_MAP: Record<FestivalId, FestivalDef> = Object.fromEntries(
   FESTIVALS.map((f) => [f.id, f])
 ) as Record<FestivalId, FestivalDef>;
+
+export function isFestivalId(v: unknown): v is FestivalId {
+  return typeof v === 'string' && Object.hasOwn(FESTIVAL_MAP, v);
+}
 
 /** Chance that a hooked fish turns out to be this week's festival species. */
 export const FESTIVAL_SPECIES_CHANCE = 0.06;
@@ -149,6 +285,45 @@ export const FESTIVAL_SPECIES: FishSpecies[] = [
     patternColor: '#5a3a1a',
     eyeColor: '#1b1b2b',
     note: 'A salvage-loving crab wearing a clockwork shell it found on the tide.'
+  }),
+  festivalSpecies({
+    id: 'polyp_sprite',
+    name: 'Polyp Sprite',
+    shape: 'seahorse',
+    pattern: 'biolum',
+    bodyColor: '#ff7aa2',
+    bellyColor: '#ffe5f0',
+    finColor: '#ffd466',
+    patternColor: '#fff3b0',
+    eyeColor: '#2b1b3d',
+    glowColor: '#ff9ec7',
+    note: 'A jewel-bright seahorse drifting along coral spawning clouds.'
+  }),
+  festivalSpecies({
+    id: 'aurora_kite',
+    name: 'Aurora Kite',
+    shape: 'ray',
+    pattern: 'ombre',
+    bodyColor: '#2ae0b8',
+    bellyColor: '#d8fffa',
+    finColor: '#9c7aff',
+    patternColor: '#c8f5ff',
+    eyeColor: '#102438',
+    glowColor: '#7ef7ff',
+    note: 'A ribbon-winged ray that trails emerald aurora ribbons through the deep.'
+  }),
+  festivalSpecies({
+    id: 'march_shell',
+    name: 'Marching Hermit',
+    shape: 'turtle',
+    pattern: 'chevron',
+    bodyColor: '#e0623c',
+    bellyColor: '#ffe0b8',
+    finColor: '#ff9f5a',
+    patternColor: '#ffd466',
+    eyeColor: '#241612',
+    glowColor: '#ffbe82',
+    note: 'A stout migrating shellback marching across coastal ridges in autumn tides.'
   })
 ];
 
@@ -172,11 +347,313 @@ const FESTIVAL_EPOCH_UTC = Date.UTC(2024, 0, 1);
 
 export function getWeekFestivalIndex(date: Date = new Date()): number {
   const weeks = Math.round((weekMondayUtc(date) - FESTIVAL_EPOCH_UTC) / (7 * DAY_MS));
-  return ((weeks % 3) + 3) % 3;
+  const n = FESTIVALS.length;
+  return ((weeks % n) + n) % n;
 }
 
 export function getWeekFestival(date: Date = new Date()): FestivalDef {
   return FESTIVALS[getWeekFestivalIndex(date)];
+}
+
+// ---------------------------------------------------------------------------
+// Festival Token Stall (Drop 6)
+// ---------------------------------------------------------------------------
+
+export interface FestivalOffer {
+  id: string;
+  festivalId: FestivalId;
+  name: string;
+  icon: string;
+  description: string;
+  tokenCost: number;
+  repeatable: boolean;
+  lureId?: LureId;
+  lureCount?: number;
+  baitGain?: number;
+  foodGain?: number;
+  pearlsGain?: number;
+  dyeId?: DyeId;
+  accessoryId?: AccessoryId;
+}
+
+export const FESTIVAL_OFFERS: FestivalOffer[] = [
+  // Jellyfish Bloom
+  {
+    id: 'jb_lure',
+    festivalId: 'jelly_bloom',
+    name: 'Pearl Magnet Lure ×2',
+    icon: '🫧',
+    description: 'Two Pearl Magnet Lures: +25% pearls collected during a dive.',
+    tokenCost: 6,
+    repeatable: true,
+    lureId: 'pearl',
+    lureCount: 2
+  },
+  {
+    id: 'jb_rations',
+    festivalId: 'jelly_bloom',
+    name: 'Bloom Rations',
+    icon: '🍱',
+    description: '+4 bait worms and +4 fish food.',
+    tokenCost: 4,
+    repeatable: true,
+    baitGain: 4,
+    foodGain: 4
+  },
+  {
+    id: 'jb_dye',
+    festivalId: 'jelly_bloom',
+    name: 'Frost Dye',
+    icon: '🎨',
+    description: 'Unlocks the Frost colour set for your fish.',
+    tokenCost: 10,
+    repeatable: false,
+    dyeId: 'frost'
+  },
+  {
+    id: 'jb_acc',
+    festivalId: 'jelly_bloom',
+    name: 'Pearl Necklace',
+    icon: '📿',
+    description: 'Unlocks the Pearl Necklace accessory.',
+    tokenCost: 12,
+    repeatable: false,
+    accessoryId: 'pearl_chain'
+  },
+
+  // Meteor Shower
+  {
+    id: 'ms_lure',
+    festivalId: 'meteor_shower',
+    name: "Siren's Charm ×2",
+    icon: '🧜',
+    description: "Two Siren's Charms: +2 luck levels for one cast each.",
+    tokenCost: 6,
+    repeatable: true,
+    lureId: 'siren',
+    lureCount: 2
+  },
+  {
+    id: 'ms_satchel',
+    festivalId: 'meteor_shower',
+    name: 'Meteor Pearl Satchel',
+    icon: '💰',
+    description: '+120 pearls.',
+    tokenCost: 8,
+    repeatable: true,
+    pearlsGain: 120
+  },
+  {
+    id: 'ms_dye',
+    festivalId: 'meteor_shower',
+    name: 'Midnight Dye',
+    icon: '🎨',
+    description: 'Unlocks the Midnight colour set for your fish.',
+    tokenCost: 10,
+    repeatable: false,
+    dyeId: 'midnight'
+  },
+  {
+    id: 'ms_acc',
+    festivalId: 'meteor_shower',
+    name: 'Abyssal Halo',
+    icon: '😇',
+    description: 'Unlocks the Abyssal Halo accessory.',
+    tokenCost: 14,
+    repeatable: false,
+    accessoryId: 'halo'
+  },
+
+  // Salvage Tide
+  {
+    id: 'st_lure',
+    festivalId: 'salvage_tide',
+    name: 'Deep Diver Lure ×2',
+    icon: '🪝',
+    description: 'Two Deep Diver Lures: +8m of extra line for one cast each.',
+    tokenCost: 6,
+    repeatable: true,
+    lureId: 'deep',
+    lureCount: 2
+  },
+  {
+    id: 'st_rations',
+    festivalId: 'salvage_tide',
+    name: 'Salvage Rations',
+    icon: '🍱',
+    description: '+4 bait worms and +4 fish food.',
+    tokenCost: 4,
+    repeatable: true,
+    baitGain: 4,
+    foodGain: 4
+  },
+  {
+    id: 'st_dye',
+    festivalId: 'salvage_tide',
+    name: 'Gilded Dye',
+    icon: '🎨',
+    description: 'Unlocks the Gilded colour set for your fish.',
+    tokenCost: 10,
+    repeatable: false,
+    dyeId: 'gilded'
+  },
+  {
+    id: 'st_acc',
+    festivalId: 'salvage_tide',
+    name: "Captain's Hat",
+    icon: '⚓',
+    description: "Unlocks the Captain's Hat accessory.",
+    tokenCost: 12,
+    repeatable: false,
+    accessoryId: 'captain_hat'
+  },
+
+  // Coral Spawning
+  {
+    id: 'cs_lure',
+    festivalId: 'coral_spawning',
+    name: 'Chum Satchel ×2',
+    icon: '🦐',
+    description: 'Two Chum Satchels: +1 dive pool and +15% larger fish for one cast each.',
+    tokenCost: 8,
+    repeatable: true,
+    lureId: 'feast_chum',
+    lureCount: 2
+  },
+  {
+    id: 'cs_rations',
+    festivalId: 'coral_spawning',
+    name: 'Coral Rations',
+    icon: '🍱',
+    description: '+4 bait worms and +4 fish food.',
+    tokenCost: 4,
+    repeatable: true,
+    baitGain: 4,
+    foodGain: 4
+  },
+  {
+    id: 'cs_dye',
+    festivalId: 'coral_spawning',
+    name: 'Sakura Dye',
+    icon: '🎨',
+    description: 'Unlocks the Sakura colour set for your fish.',
+    tokenCost: 10,
+    repeatable: false,
+    dyeId: 'sakura'
+  },
+  {
+    id: 'cs_acc',
+    festivalId: 'coral_spawning',
+    name: 'Hibiscus Clip',
+    icon: '🌺',
+    description: 'Unlocks the Hibiscus Clip accessory.',
+    tokenCost: 10,
+    repeatable: false,
+    accessoryId: 'hibiscus'
+  },
+
+  // Abyssal Aurora
+  {
+    id: 'aa_lure',
+    festivalId: 'abyssal_aurora',
+    name: 'Leviathan Bell ×2',
+    icon: '🔔',
+    description: 'Two Leviathan Bells: +10 effective skill and +32% Leviathan chance for one cast each.',
+    tokenCost: 9,
+    repeatable: true,
+    lureId: 'leviathan_bait',
+    lureCount: 2
+  },
+  {
+    id: 'aa_satchel',
+    festivalId: 'abyssal_aurora',
+    name: 'Aurora Pearl Satchel',
+    icon: '💰',
+    description: '+150 pearls.',
+    tokenCost: 9,
+    repeatable: true,
+    pearlsGain: 150
+  },
+  {
+    id: 'aa_dye',
+    festivalId: 'abyssal_aurora',
+    name: 'Abyssal Dye',
+    icon: '🎨',
+    description: 'Unlocks the Abyssal colour set for your fish.',
+    tokenCost: 12,
+    repeatable: false,
+    dyeId: 'abyssal'
+  },
+  {
+    id: 'aa_acc',
+    festivalId: 'abyssal_aurora',
+    name: 'Dapper Top Hat',
+    icon: '🎩',
+    description: 'Unlocks the Dapper Top Hat accessory.',
+    tokenCost: 12,
+    repeatable: false,
+    accessoryId: 'top_hat'
+  },
+
+  // Crab Migration
+  {
+    id: 'cm_lure',
+    festivalId: 'crab_migration',
+    name: 'Glimmer Lure ×2',
+    icon: '✨',
+    description: 'Two Glimmer Lures: +15 effective skill for one cast each.',
+    tokenCost: 5,
+    repeatable: true,
+    lureId: 'glimmer',
+    lureCount: 2
+  },
+  {
+    id: 'cm_satchel',
+    festivalId: 'crab_migration',
+    name: 'Crab Pearl Satchel',
+    icon: '💰',
+    description: '+120 pearls.',
+    tokenCost: 8,
+    repeatable: true,
+    pearlsGain: 120
+  },
+  {
+    id: 'cm_dye',
+    festivalId: 'crab_migration',
+    name: 'Ember Dye',
+    icon: '🎨',
+    description: 'Unlocks the Ember colour set for your fish.',
+    tokenCost: 10,
+    repeatable: false,
+    dyeId: 'ember'
+  },
+  {
+    id: 'cm_acc',
+    festivalId: 'crab_migration',
+    name: 'Reef Shades',
+    icon: '🕶️',
+    description: 'Unlocks the Reef Shades accessory.',
+    tokenCost: 11,
+    repeatable: false,
+    accessoryId: 'sunglasses'
+  }
+];
+
+export const FESTIVAL_OFFER_MAP: Record<string, FestivalOffer> = Object.fromEntries(
+  FESTIVAL_OFFERS.map((o) => [o.id, o])
+);
+
+export function getFestivalStallOffers(festivalId: FestivalId): FestivalOffer[] {
+  return FESTIVAL_OFFERS.filter((o) => o.festivalId === festivalId);
+}
+
+/** Festival Tokens earned by a finished dive (Sunken Reliquary bonus tokens are kept even on a snap). */
+export function getDiveFestivalTokens(result: DiveResult, festivalId: FestivalId): number {
+  const bonus = Math.max(0, Math.round(result.bonusTokens ?? 0));
+  if (result.snapped) return bonus;
+  const base = result.catches.length > 0 ? (festivalId === 'crab_migration' ? 4 : 2) : 0;
+  const festivalCatches = result.catches.filter((c) => isFestivalSpeciesId(c.speciesId)).length;
+  return base + 3 * festivalCatches + bonus;
 }
 
 // ---------------------------------------------------------------------------

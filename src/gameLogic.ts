@@ -19,9 +19,22 @@ import {
   getWeekKey
 } from './data/fishing';
 import { CRAFT_MAP, craftRecipe, getCraftCheck } from './data/crafting';
-import { ACCESSORY_MAP, DYE_MAP } from './data/customization';
+import { ACCESSORY_MAP, DYE_MAP, isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_MAP, type LeviathanDef } from './data/leviathans';
-import { MUSEUM_MILESTONES, canClaimMuseumMilestone, getDonatePearls, isFestivalSpeciesId, type MuseumMilestone } from './data/ocean';
+import {
+  FESTIVAL_OFFER_MAP,
+  MUSEUM_MILESTONES,
+  canClaimMuseumMilestone,
+  getDonatePearls,
+  getFestivalStallOffers,
+  isFestivalId,
+  isFestivalSpeciesId,
+  type FestivalId,
+  type FestivalOffer,
+  type MuseumMilestone
+} from './data/ocean';
+import { isFishOnExpedition } from './data/expeditions';
+import { getAllOwnedFish, removeFishFromAllLocations } from './data/tanks';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { DecorKind, DecorTapEffect, DiveResult, FishInstance, Rarity, SaveState } from './types';
 
@@ -334,7 +347,7 @@ export function getClamPearlValue(tankRatePerMin: number): number {
 // ---------------------------------------------------------------------------
 
 export function findFishByUid(save: SaveState, uid: string): FishInstance | undefined {
-  return save.tankFish.find((f) => f.uid === uid) ?? save.storedFish.find((f) => f.uid === uid);
+  return getAllOwnedFish(save).find((f) => f.uid === uid);
 }
 
 /** Apply an owned dye to a fish ('natural' clears it). Returns false if unowned/unknown/missing. */
@@ -457,11 +470,12 @@ export interface DonateResult {
 
 /** True when donating/selling would leave the player without any fish. */
 export function isLastFish(save: SaveState): boolean {
-  return save.tankFish.length + save.storedFish.length <= 1;
+  return getAllOwnedFish(save).length <= 1;
 }
 
 /** Donate a fish: removes it, pays 60% of sell value, adds full sell value as fame. Null if refused. */
 export function donateFishToMuseum(save: SaveState, uid: string): DonateResult | null {
+  if (isFishOnExpedition(save, uid)) return null;
   if (isLastFish(save)) return null;
   const fish = findFishByUid(save, uid);
   if (!fish) return null;
@@ -469,8 +483,7 @@ export function donateFishToMuseum(save: SaveState, uid: string): DonateResult |
   if (!sp) return null;
   const pearls = getDonatePearls(sp.sellValue);
   const fame = sp.sellValue;
-  save.tankFish = save.tankFish.filter((f) => f.uid !== uid);
-  save.storedFish = save.storedFish.filter((f) => f.uid !== uid);
+  if (!removeFishFromAllLocations(save, uid)) return null;
   save.pearls += pearls;
   save.totalPearlsEarned += pearls;
   save.museumFame += fame;
@@ -490,4 +503,75 @@ export function claimMuseumMilestone(save: SaveState, index: number): MuseumMile
     save.totalPearlsEarned += m.pearls;
   }
   return m;
+}
+
+// ---------------------------------------------------------------------------
+// Festival Token Stall (Drop 6)
+// ---------------------------------------------------------------------------
+
+/** Add Festival Tokens to the save. Returns the amount actually added (0 for invalid/non-positive amounts). */
+export function awardFestivalTokens(save: SaveState, amount: number): number {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return 0;
+  const gain = Math.max(0, Math.round(amount));
+  if (gain <= 0) return 0;
+  save.festivalTokens = (save.festivalTokens ?? 0) + gain;
+  return gain;
+}
+
+/** Buy an offer from the active week's Festival Stall. Returns the offer or null when refused. */
+export function buyFestivalOffer(
+  save: SaveState,
+  offerId: string,
+  activeFestivalId: FestivalId
+): FestivalOffer | null {
+  if (!isFestivalId(activeFestivalId)) return null;
+  if (typeof offerId !== 'string' || !Object.hasOwn(FESTIVAL_OFFER_MAP, offerId)) return null;
+  const offer = FESTIVAL_OFFER_MAP[offerId];
+  if (!offer || !getFestivalStallOffers(activeFestivalId).some((o) => o.id === offer.id)) return null;
+  const tokens = save.festivalTokens ?? 0;
+  if (tokens < offer.tokenCost) return null;
+  if (offer.dyeId) {
+    if (!isDyeId(offer.dyeId) || !Array.isArray(save.ownedDyes) || save.ownedDyes.includes(offer.dyeId)) {
+      return null;
+    }
+  }
+  if (offer.accessoryId) {
+    if (
+      !isAccessoryId(offer.accessoryId) ||
+      !Array.isArray(save.ownedAccessories) ||
+      save.ownedAccessories.includes(offer.accessoryId)
+    ) {
+      return null;
+    }
+  }
+  const isPureSupply =
+    Boolean(offer.baitGain || offer.foodGain) &&
+    !offer.lureId &&
+    !offer.pearlsGain &&
+    !offer.dyeId &&
+    !offer.accessoryId;
+  if (isPureSupply) {
+    const canAddBait = Boolean(offer.baitGain && save.bait < MAX_BAIT_STOCK);
+    const canAddFood = Boolean(offer.foodGain && save.food < MAX_FOOD_STOCK);
+    if (!canAddBait && !canAddFood) return null;
+  }
+
+  save.festivalTokens = tokens - offer.tokenCost;
+  if (offer.lureId && offer.lureCount) {
+    save.lures[offer.lureId] = (save.lures[offer.lureId] ?? 0) + offer.lureCount;
+  }
+  if (offer.baitGain) {
+    save.bait = Math.min(MAX_BAIT_STOCK, save.bait + offer.baitGain);
+  }
+  if (offer.foodGain) {
+    save.food = Math.min(MAX_FOOD_STOCK, save.food + offer.foodGain);
+  }
+  if (offer.pearlsGain) {
+    save.pearls += offer.pearlsGain;
+    save.totalPearlsEarned += offer.pearlsGain;
+  }
+  if (offer.dyeId) save.ownedDyes.push(offer.dyeId);
+  if (offer.accessoryId) save.ownedAccessories.push(offer.accessoryId);
+  save.stats.festivalPurchases = (save.stats.festivalPurchases ?? 0) + 1;
+  return offer;
 }

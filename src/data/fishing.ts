@@ -1,5 +1,5 @@
 import { getCraftedModifiers } from './crafting';
-import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getWeekFestival } from './ocean';
+import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getOceanWeather, getWeekFestival } from './ocean';
 import type {
   BobberId,
   DailyQuestId,
@@ -382,31 +382,47 @@ export function buildDiveModifiers(save: SaveState, date: Date = new Date()): Di
   const craft = getCraftedModifiers(save.crafted);
   const moon = getMoonPhase(date);
   const festival = getWeekFestival(date);
+  const weather = getOceanWeather(date);
   const museumPct = getMuseumDiveBonusPct(save.museumClaimed);
   return {
     effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0),
-    luckLevels: (lure?.luckLevels ?? 0) + craft.luckLevels + moon.luckLevels + getMuseumLuckBonus(save.museumClaimed),
-    depthBonusMeters: (lure?.depthBonusM ?? 0) + craft.depthBonusMeters,
+    luckLevels:
+      (lure?.luckLevels ?? 0) +
+      craft.luckLevels +
+      moon.luckLevels +
+      getMuseumLuckBonus(save.museumClaimed) +
+      weather.luckLevels +
+      (festival.id === 'coral_spawning' ? 1 : 0),
+    depthBonusMeters: (lure?.depthBonusM ?? 0) + craft.depthBonusMeters + weather.depthBonusMeters,
     pearlMult:
       (lure?.pearlMult ?? 1) *
       bob.divePearlMult *
       craft.pearlMult *
       moon.pearlMult *
       (festival.id === 'meteor_shower' ? 1.15 : 1) *
-      (1 + museumPct / 100),
+      (1 + museumPct / 100) *
+      weather.pearlMult,
     pearlRadiusMult: bob.pearlRadiusMult,
     hazardRadiusMult: bob.hazardRadiusMult,
     shieldBonus: bob.shieldBonus,
     junkPearlMult: bob.junkPearlMult * moon.junkPearlMult * (festival.id === 'salvage_tide' ? 2 : 1),
     tugCooldownMult: craft.tugCooldownMult,
-    poolBonus: craft.poolBonus + (lure?.poolBonus ?? 0) + (festival.id === 'jelly_bloom' ? 1 : 0),
-    namedRareBonus: moon.namedRareBonus,
+    poolBonus:
+      craft.poolBonus +
+      (lure?.poolBonus ?? 0) +
+      (festival.id === 'jelly_bloom' ? 1 : 0) +
+      weather.poolBonus,
+    namedRareBonus:
+      moon.namedRareBonus + weather.namedRareBonus + (festival.id === 'abyssal_aurora' ? 0.005 : 0),
     junkChanceMult: festival.id === 'salvage_tide' ? 1.5 : 1,
     steadyCooldownMult: craft.steadyCooldownMult,
-    steadyDurationBonus: craft.steadyDurationBonus + bob.steadyDurationBonus,
+    steadyDurationBonus:
+      craft.steadyDurationBonus +
+      bob.steadyDurationBonus +
+      (festival.id === 'crab_migration' ? 1.0 : 0),
     bossChanceBonus: lure?.bossChanceBonus ?? 0,
-    sizeBonus: lure?.sizeBonus ?? 0,
-    xpMult: bob.diveXpMult
+    sizeBonus: (lure?.sizeBonus ?? 0) + weather.sizeBonus + (festival.id === 'coral_spawning' ? 0.1 : 0),
+    xpMult: bob.diveXpMult * weather.xpMult * (festival.id === 'abyssal_aurora' ? 1.15 : 1)
   };
 }
 

@@ -1,9 +1,8 @@
-import { createVisitorState, fishPearlBonus, isMorph, VISITORS } from './data/hatchery';
+import { createVisitorState, isMorph, VISITORS } from './data/hatchery';
 import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
   DECOR_ITEMS,
   DECOR_MAP,
-  HUNGRY_THRESHOLD,
   MAX_BAIT_STOCK,
   MAX_FOOD_STOCK,
   MAX_PLAYER_LEVEL,
@@ -11,13 +10,27 @@ import {
   THEME_MAP,
   UPGRADES,
   ZONE_MAP,
-  getBondPearlMultiplier,
   getCollectionPearlMultiplier,
   getDecorPearlMultiplier,
   getMaxStamina,
   getPlayerLevelPearlBonus,
   getXpForNextLevel
 } from './data/catalog';
+import {
+  getCompanionHungerDrainMult,
+  getCompanionPearlMultiplier,
+  isCompanionId,
+  isFishTrait,
+  rollFishTrait
+} from './data/companions';
+import {
+  TANKS,
+  TANK_MAP,
+  calculateSingleWingBasePearlRate,
+  clampDecorX,
+  getAllTankFish,
+  isTankId
+} from './data/tanks';
 import {
   BOBBER_MAP,
   DAILY_QUEST_MAP,
@@ -37,21 +50,28 @@ import {
   getWeekKey
 } from './data/fishing';
 import { CRAFT_MAP } from './data/crafting';
-import { MUSEUM_MILESTONES, getMuseumTankBonusPct, isFestivalSpeciesId } from './data/ocean';
+import { MUSEUM_MILESTONES, getMuseumTankBonusPct, isFestivalSpeciesId, isWeatherId } from './data/ocean';
 import { isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
 import { ORDER_SLOTS, ensureOrders, isOrderKind } from './data/orders';
+import { EXPEDITION_ROUTE_MAP, MAX_EXPEDITIONS, isExpeditionRouteId } from './data/expeditions';
 import type { AccessoryId, DyeId } from './data/customization';
+import type { WeatherId } from './data/ocean';
 import type {
   BobberId,
+  CompanionId,
   DailyState,
+  DecorPlacement,
   DerbyState,
   DiscoveryEntry,
+  ExpeditionSlot,
   FishInstance,
   LureId,
   OrderSlot,
   SaveState,
   SaveStats,
+  TankId,
+  TankWingState,
   UpgradeId,
   ZoneId
 } from './types';
@@ -77,6 +97,7 @@ export function createFishInstance(speciesId: string, sizeFactor?: number): Fish
   return {
     uid: createUid('f'),
     speciesId,
+    trait: rollFishTrait(speciesId),
     sizeFactor: Math.round(sf * 100) / 100,
     caughtAt: Date.now(),
     hunger: 72,
@@ -147,7 +168,12 @@ export function createDefaultSave(): SaveState {
       festivalCatches: 0,
       fullMoonDives: 0,
       ordersCompleted: 0,
-      poolsTriggered: 0
+      poolsTriggered: 0,
+      photosTaken: 0,
+      decorArranged: 0,
+      companionPearls: 0,
+      expeditionsCompleted: 0,
+      festivalPurchases: 0
     },
     daily: createDailyState(),
     derby: createDerbyState(),
@@ -162,7 +188,16 @@ export function createDefaultSave(): SaveState {
     museumClaimed: [],
     festivalCatches: {},
     orders: [],
-    orderSeq: 0
+    orderSeq: 0,
+    ownedCompanions: [],
+    activeCompanions: [],
+    activeTankId: 'main',
+    unlockedTanks: ['main'],
+    tankWings: {},
+    decorLayout: {},
+    festivalTokens: 0,
+    expeditions: [],
+    weatherSeen: []
   };
   ensureOrders(save);
   return save;
@@ -195,20 +230,27 @@ export function grantPlayerXp(
 }
 
 export function calculateTankPearlRate(save: SaveState): number {
-  let base = 0;
-  for (const fish of save.tankFish) {
-    const sp = SPECIES_MAP[fish.speciesId];
-    if (sp) {
-      // Hungry fish (<35) produce only 25% of their pearls!
-      const hungerMult = fish.hunger >= HUNGRY_THRESHOLD ? 1 : 0.25;
-      base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult * getBondPearlMultiplier(fish) * fishPearlBonus(save, fish);
+  // Active wing (base rate x active wing decor) + every inactive unlocked wing.
+  let base =
+    calculateSingleWingBasePearlRate(save.tankFish, save) * getDecorPearlMultiplier(save.activeDecor);
+  const unlocked = save.unlockedTanks ?? [];
+  const wings = save.tankWings;
+  if (wings) {
+    for (const def of TANKS) {
+      const tid = def.id;
+      if (tid === save.activeTankId || !unlocked.includes(tid)) continue;
+      const wing = wings[tid];
+      if (!wing) continue;
+      base +=
+        calculateSingleWingBasePearlRate(wing.fish ?? [], save) *
+        getDecorPearlMultiplier(wing.activeDecor ?? []);
     }
   }
-  const decorMult = getDecorPearlMultiplier(save.activeDecor);
   const lvlMult = getPlayerLevelPearlBonus(save.level);
   const collectionMult = getCollectionPearlMultiplier(save.discoveries);
   const museumMult = 1 + getMuseumTankBonusPct(save.museumClaimed) / 100;
-  return Math.round(base * decorMult * lvlMult * collectionMult * museumMult * 10) / 10;
+  const companionMult = getCompanionPearlMultiplier(save.activeCompanions);
+  return Math.round(base * lvlMult * collectionMult * museumMult * companionMult * 10) / 10;
 }
 
 // ---------------------------------------------------------------------------
@@ -265,7 +307,22 @@ function sanitizeFish(list: unknown, now: number, seen: Set<string>): FishInstan
     if (typeof raw.lastBredAt === 'number') fish.lastBredAt = num(raw.lastBredAt, 0, 0, now);
     if (isDyeId(raw.dyeId) && raw.dyeId !== 'natural') fish.dyeId = raw.dyeId;
     if (isAccessoryId(raw.accessoryId) && raw.accessoryId !== 'none') fish.accessoryId = raw.accessoryId;
+    if (isFishTrait(raw.trait)) fish.trait = raw.trait;
     out.push(fish);
+  }
+  return out;
+}
+
+function sanitizeDecorLayout(v: unknown, ownedDecor: string[]): Record<string, DecorPlacement> {
+  const out: Record<string, DecorPlacement> = {};
+  if (!isObj(v)) return out;
+  for (const [decorId, raw] of Object.entries(v)) {
+    if (!Object.hasOwn(DECOR_MAP, decorId) || !ownedDecor.includes(decorId)) continue;
+    if (!isObj(raw)) continue;
+    if (typeof raw.x !== 'number' || !Number.isFinite(raw.x)) continue;
+    const placement: DecorPlacement = { x: clampDecorX(raw.x) };
+    if (raw.flipped === true) placement.flipped = true;
+    out[decorId] = placement;
   }
   return out;
 }
@@ -388,6 +445,37 @@ function sanitizeOrders(v: unknown, _now: number): OrderSlot[] {
   return out;
 }
 
+function sanitizeExpeditions(v: unknown, storedFish: FishInstance[]): ExpeditionSlot[] {
+  if (!Array.isArray(v)) return [];
+  const storedUids = new Set(storedFish.map((f) => f.uid));
+  const out: ExpeditionSlot[] = [];
+  const seenIds = new Set<string>();
+  const seenFish = new Set<string>();
+  for (const raw of v) {
+    if (out.length >= MAX_EXPEDITIONS) break;
+    if (!isObj(raw)) continue;
+    if (typeof raw.id !== 'string' || !raw.id || seenIds.has(raw.id)) continue;
+    if (!isExpeditionRouteId(raw.routeId)) continue;
+    if (typeof raw.fishUid !== 'string' || !raw.fishUid) continue;
+    if (!storedUids.has(raw.fishUid) || seenFish.has(raw.fishUid)) continue;
+    if (typeof raw.startedAt !== 'number' || !Number.isFinite(raw.startedAt) || raw.startedAt < 0) continue;
+    if (typeof raw.endsAt !== 'number' || !Number.isFinite(raw.endsAt) || raw.endsAt < 0) continue;
+    if (raw.endsAt !== 0 && raw.endsAt < raw.startedAt) continue;
+    const maxEndsAt = raw.startedAt + EXPEDITION_ROUTE_MAP[raw.routeId].durationMs;
+    const clampedEndsAt = raw.endsAt === 0 ? 0 : Math.min(raw.endsAt, maxEndsAt);
+    seenIds.add(raw.id);
+    seenFish.add(raw.fishUid);
+    out.push({
+      id: raw.id,
+      routeId: raw.routeId,
+      fishUid: raw.fishUid,
+      startedAt: raw.startedAt,
+      endsAt: clampedEndsAt
+    });
+  }
+  return out;
+}
+
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
 export function seedSkillFromZones(zones: ZoneId[]): number {
   if (zones.includes('caldera')) return 375;
@@ -407,7 +495,6 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const seen = new Set<string>();
   let tankFish = sanitizeFish(p.tankFish, now, seen);
   const storedFish = sanitizeFish(p.storedFish, now, seen);
-  if (tankFish.length === 0 && storedFish.length === 0) tankFish = defaults.tankFish;
 
   const upgradesIn = isObj(p.upgrades) ? p.upgrades : {};
   const upgrades = { ...defaults.upgrades };
@@ -428,6 +515,51 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   if (!ownedThemes.includes('lagoon')) ownedThemes.unshift('lagoon');
   const activeTheme =
     typeof p.activeTheme === 'string' && ownedThemes.includes(p.activeTheme) ? p.activeTheme : 'lagoon';
+
+  // Living Aquarium & Reef Companions (Drop 5)
+  const ownedCompanions = idList(p.ownedCompanions, isCompanionId) as CompanionId[];
+  const activeCompanions = (idList(p.activeCompanions, isCompanionId) as CompanionId[]).filter((id) =>
+    ownedCompanions.includes(id)
+  );
+  const unlockedTanks = idList(p.unlockedTanks, isTankId) as TankId[];
+  if (!unlockedTanks.includes('main')) unlockedTanks.unshift('main');
+  const activeTankId: TankId =
+    isTankId(p.activeTankId) && unlockedTanks.includes(p.activeTankId) ? p.activeTankId : 'main';
+  const tankWings: Partial<Record<TankId, TankWingState>> = {};
+  const rawWingsIn = p.tankWings;
+  for (const tid of unlockedTanks) {
+    if (tid === activeTankId) continue;
+    let rawWing: Obj = {};
+    if (isObj(rawWingsIn)) {
+      const candidate = rawWingsIn[tid];
+      if (isObj(candidate)) rawWing = candidate;
+    }
+    const def = TANK_MAP[tid];
+    const wingTheme =
+      typeof rawWing.activeTheme === 'string' && ownedThemes.includes(rawWing.activeTheme)
+        ? rawWing.activeTheme
+        : ownedThemes.includes(def.defaultTheme)
+          ? def.defaultTheme
+          : 'lagoon';
+    const wingDecor = idList(rawWing.activeDecor, (id) => !!DECOR_MAP[id]).filter((id) =>
+      ownedDecor.includes(id)
+    );
+    tankWings[tid] = {
+      fish: sanitizeFish(rawWing.fish, now, seen),
+      activeTheme: wingTheme,
+      activeDecor: wingDecor,
+      decorLayout: sanitizeDecorLayout(rawWing.decorLayout, ownedDecor)
+    };
+  }
+  // Restore the starter fish only when the player owns no fish anywhere.
+  const inactiveWingFishCount = Object.values(tankWings).reduce(
+    (n, wing) => n + (wing?.fish.length ?? 0),
+    0
+  );
+  if (tankFish.length === 0 && storedFish.length === 0 && inactiveWingFishCount === 0) {
+    tankFish = defaults.tankFish;
+  }
+  const decorLayout = sanitizeDecorLayout(p.decorLayout, ownedDecor);
 
   // Angler skill: seed from unlocked zones when absent/invalid.
   const hasSkill = typeof p.anglerSkill === 'number' && Number.isFinite(p.anglerSkill) && p.anglerSkill >= 1;
@@ -485,7 +617,12 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     festivalCatches: int(statsIn.festivalCatches, 0, 0),
     fullMoonDives: int(statsIn.fullMoonDives, 0, 0),
     ordersCompleted: int(statsIn.ordersCompleted, 0, 0),
-    poolsTriggered: int(statsIn.poolsTriggered, 0, 0)
+    poolsTriggered: int(statsIn.poolsTriggered, 0, 0),
+    photosTaken: int(statsIn.photosTaken, 0, 0),
+    decorArranged: int(statsIn.decorArranged, 0, 0),
+    companionPearls: int(statsIn.companionPearls, 0, 0),
+    expeditionsCompleted: int(statsIn.expeditionsCompleted, 0, 0),
+    festivalPurchases: int(statsIn.festivalPurchases, 0, 0)
   };
 
   // Customization ownership (natural / none always owned)
@@ -518,6 +655,11 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const orders = sanitizeOrders(p.orders, now);
   const orderSeq = int(p.orderSeq, 0, 0);
 
+  // Dynamic Weather, Tides & Expeditions (Drop 6)
+  const festivalTokens = int(p.festivalTokens, 0, 0);
+  const expeditions = sanitizeExpeditions(p.expeditions, storedFish);
+  const weatherSeen = idList(p.weatherSeen, isWeatherId) as WeatherId[];
+
   const discoveries = sanitizeDiscoveries(p.discoveries, now);
   const morphsDiscovered: SaveState['morphsDiscovered'] = {};
   for (const id of Object.keys(SPECIES_MAP)) {
@@ -526,7 +668,8 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     if (discoveries[id]) found.add('normal');
     if (found.size) morphsDiscovered[id] = [...found];
   }
-  for (const f of [...tankFish, ...storedFish]) {
+  const wingFishLists = Object.values(tankWings).flatMap((wing) => wing?.fish ?? []);
+  for (const f of [...tankFish, ...storedFish, ...wingFishLists]) {
     const ids = morphsDiscovered[f.speciesId] ??= [];
     if (!ids.includes(f.morph ?? 'normal')) ids.push(f.morph ?? 'normal');
   }
@@ -614,7 +757,16 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     museumClaimed,
     festivalCatches,
     orders,
-    orderSeq
+    orderSeq,
+    ownedCompanions,
+    activeCompanions,
+    activeTankId,
+    unlockedTanks,
+    tankWings,
+    decorLayout,
+    festivalTokens,
+    expeditions,
+    weatherSeen
   };
   if (result.orders.length < ORDER_SLOTS) {
     if (result.orderSeq < result.orders.length) result.orderSeq = result.orders.length;
@@ -669,9 +821,12 @@ export function loadSave(): LoadResult {
   if (cappedMinutes >= 3) {
     const rate = calculateTankPearlRate(merged);
     offlinePearls = Math.floor(rate * cappedMinutes * 0.45);
-    // Gentle hunger drain while away (max -48)
-    const drain = Math.min(48, cappedMinutes * OFFLINE_HUNGER_DRAIN_PER_MIN);
-    for (const f of merged.tankFish) {
+    // Gentle hunger drain while away (max -48), eased by active companions
+    const drain = Math.min(
+      48,
+      cappedMinutes * OFFLINE_HUNGER_DRAIN_PER_MIN * getCompanionHungerDrainMult(merged.activeCompanions)
+    );
+    for (const f of getAllTankFish(merged)) {
       f.hunger = Math.round(Math.max(Math.min(f.hunger, 12), f.hunger - drain) * 10) / 10;
     }
   }

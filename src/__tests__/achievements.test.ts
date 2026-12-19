@@ -54,7 +54,27 @@ const cases: Case[] = [
     pass: (s) => SPECIES.slice(0, 5).forEach((sp) => {
       s.discoveries[sp.id] = { count: 15, bestSize: 1, firstCaughtAt: 1 };
     })
-  }
+  },
+  { id: 'reef_companion', pass: (s) => (s.ownedCompanions = ['hermit_crab']) },
+  {
+    id: 'full_crew',
+    pass: (s) => (s.ownedCompanions = ['hermit_crab', 'cleaner_shrimp', 'sun_starfish', 'whale_calf'])
+  },
+  { id: 'wing_expander', pass: (s) => (s.unlockedTanks = ['main', 'sanctuary']) },
+  { id: 'grand_gallery', pass: (s) => (s.unlockedTanks = ['main', 'sanctuary', 'gallery']) },
+  { id: 'tank_designer', pass: (s) => (s.stats.decorArranged = 1) },
+  { id: 'memory_keeper', pass: (s) => (s.stats.photosTaken = 1) },
+  { id: 'weather_watcher', pass: (s) => (s.weatherSeen = ['sunburst', 'reef_drizzle', 'biolum_fog']) },
+  { id: 'all_weathers', pass: (s) => (s.weatherSeen = ['sunburst', 'reef_drizzle', 'biolum_fog', 'spring_tide', 'starfall']) },
+  { id: 'festival_shopper', pass: (s) => (s.stats.festivalPurchases = 1) },
+  {
+    id: 'festival_collector',
+    pass: (s) => {
+      s.festivalCatches = { moon_jelly: 1, star_fry: 1, cog_crab: 1 };
+    }
+  },
+  { id: 'first_expedition', pass: (s) => (s.stats.expeditionsCompleted = 1) },
+  { id: 'master_navigator', pass: (s) => (s.stats.expeditionsCompleted = 10) }
 ];
 
 describe('achievements', () => {

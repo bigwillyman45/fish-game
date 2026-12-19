@@ -1,5 +1,12 @@
 import { audio } from '../audio';
-import { FESTIVAL_MAP, FESTIVAL_SPECIES_CHANCE, FESTIVAL_SPECIES_MAP, getWeekFestival } from '../data/ocean';
+import {
+  FESTIVAL_MAP,
+  FESTIVAL_SPECIES_CHANCE,
+  FESTIVAL_SPECIES_MAP,
+  getOceanWeather,
+  getWeekFestival,
+  type WeatherId
+} from '../data/ocean';
 import {
   ABILITIES,
   RARITY_META,
@@ -109,7 +116,24 @@ interface DiveHazard {
   speed: number;
 }
 
-type PoolKind = 'bait_ball' | 'glowing_shoal' | 'sunken_cache' | 'cursed_pool';
+export type PoolKind =
+  | 'bait_ball'
+  | 'glowing_shoal'
+  | 'sunken_cache'
+  | 'cursed_pool'
+  | 'thermal_updraft'
+  | 'pearl_geyser'
+  | 'sunken_reliquary';
+
+export const DIVE_POOL_KINDS: readonly PoolKind[] = [
+  'bait_ball',
+  'glowing_shoal',
+  'sunken_cache',
+  'cursed_pool',
+  'thermal_updraft',
+  'pearl_geyser',
+  'sunken_reliquary'
+];
 
 interface DivePool {
   id: number;
@@ -120,11 +144,14 @@ interface DivePool {
   phase: number;
 }
 
-const POOL_META: Record<PoolKind, { label: string; color: string; weight: number }> = {
+export const POOL_META: Record<PoolKind, { label: string; color: string; weight: number }> = {
   bait_ball: { label: 'Bait Ball', color: '#9fe8ff', weight: 3 },
   glowing_shoal: { label: 'Glowing Shoal', color: '#ffe97a', weight: 2 },
   sunken_cache: { label: 'Sunken Cache', color: '#ffc46b', weight: 2 },
-  cursed_pool: { label: 'Cursed Pool', color: '#c779ff', weight: 1 }
+  cursed_pool: { label: 'Cursed Pool', color: '#c779ff', weight: 1 },
+  thermal_updraft: { label: 'Updraft Current', color: '#ff9457', weight: 2 },
+  pearl_geyser: { label: 'Pearl Geyser', color: '#6cf0d8', weight: 2 },
+  sunken_reliquary: { label: 'Sunken Reliquary', color: '#f7c8ff', weight: 1 }
 };
 
 const RARITY_ORDER: Record<Rarity, number> = { common: 0, uncommon: 1, rare: 2, mythic: 3 };
@@ -178,6 +205,7 @@ export interface DiveLiveStats {
 export interface DiveStartOptions {
   /** Force the zone's leviathan to lurk this dive (debug). */
   forceBoss?: boolean;
+  weatherId?: WeatherId;
 }
 
 const ENDLESS_LINE_METERS = 420;
@@ -225,6 +253,9 @@ export class DiveScene {
   private shieldBlocksUsed = 0;
   private invulnTimer = 0;
   private lastMoveDir: -1 | 0 | 1 = 0;
+  private weatherId: WeatherId = 'sunburst';
+  private updraftTimer = 0;
+  private bonusTokens = 0;
 
   private hookX = 195;
   private hookY = 0; // world px below surface (0 = surface)
@@ -334,6 +365,9 @@ export class DiveScene {
     this.shieldBlocksUsed = 0;
     this.invulnTimer = 0;
     this.lastMoveDir = 0;
+    this.weatherId = options.weatherId ?? getOceanWeather().id;
+    this.updraftTimer = 0;
+    this.bonusTokens = 0;
 
     this.hookX = this.width * 0.5;
     this.hookY = -12;
@@ -843,7 +877,7 @@ export class DiveScene {
       audio.playPearl(4);
       this.spawnBurst(pool.x, pool.y, '#ffe37a', 10);
       this.spawnText(pool.x, pool.y - 22, `Sunken cache! +${gained}`, '#ffe37a');
-    } else {
+    } else if (pool.kind === 'cursed_pool') {
       const sp = this.pickSpeciesForDepth(1, 5, ['mythic']) ?? this.pickSpeciesForDepth(1, 5, ['rare']);
       if (sp) this.spawnFishAt(sp, pool.x + side() * (80 + Math.random() * 40), pool.y + 30 + Math.random() * 40);
       const hz = 1 + (Math.random() < 0.5 ? 1 : 0);
@@ -852,6 +886,92 @@ export class DiveScene {
         this.spawnHazard(hx, pool.y + (Math.random() - 0.5) * 120);
       }
       this.spawnText(pool.x, pool.y - 22, 'Cursed pool! Danger and a rare fish', meta.color);
+    } else if (pool.kind === 'thermal_updraft') {
+      this.updraftTimer = 2.6;
+      this.invulnTimer = Math.max(this.invulnTimer, 0.65);
+      let depthGained = 0;
+      if (this.phase === 'descending') {
+        const capDepth = this.endless ? ENDLESS_LINE_METERS : zone.maxDepthMeters;
+        const prevDepth = this.maxLineDepth;
+        this.maxLineDepth = Math.min(capDepth, this.maxLineDepth + (this.endless ? 12 : 6));
+        depthGained = this.maxLineDepth - prevDepth;
+        this.maxLinePx = Math.min(this.columnPx, this.maxLineDepth * PX_PER_METER);
+      }
+      for (let i = 0; i < 12; i++) {
+        this.particles.push({
+          x: pool.x + (Math.random() - 0.5) * 44,
+          y: pool.y + (Math.random() - 0.5) * 28,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -75 - Math.random() * 75,
+          size: 2.5 + Math.random() * 3.5,
+          color: i % 2 === 0 ? '#ffb570' : '#9ff5ff',
+          alpha: 0.85,
+          life: 0.75 + Math.random() * 0.45,
+          maxLife: 1.2,
+          kind: 'bubble'
+        });
+      }
+      this.spawnText(
+        pool.x,
+        pool.y - 22,
+        depthGained > 0 ? 'Updraft surge! Speed & +depth' : 'Updraft surge! Speed boost',
+        meta.color
+      );
+    } else if (pool.kind === 'pearl_geyser') {
+      const minPearlY = 3 * PX_PER_METER;
+      const maxPearlY = Math.max(minPearlY, this.maxLinePx - 16);
+      const fanOffsets = [
+        { dx: -72, dy: -56, golden: false },
+        { dx: -36, dy: -82, golden: false },
+        { dx: 0, dy: -94, golden: true },
+        { dx: 36, dy: -82, golden: false },
+        { dx: 72, dy: -56, golden: false }
+      ];
+      for (const off of fanOffsets) {
+        const px = Math.min(this.width - 44, Math.max(44, pool.x + off.dx + (Math.random() - 0.5) * 14));
+        const py = Math.min(maxPearlY, Math.max(minPearlY, pool.y + off.dy + (Math.random() - 0.5) * 14));
+        const val = Math.max(2, Math.round((off.golden ? 8 : 3) * zone.pearlMultiplier));
+        this.pearls.push({
+          id: this.nextId++,
+          kind: off.golden ? 'gold_pearl' : 'pearl',
+          x: px,
+          y: py,
+          value: val,
+          phase: Math.random() * Math.PI * 2,
+          radius: off.golden ? 10 : 8
+        });
+      }
+      const instant = Math.max(2, Math.round(2 * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult));
+      this.pearlsCollected += instant;
+      audio.playPearl(3);
+      this.spawnBurst(pool.x, pool.y, '#6cf0d8', 14);
+      this.spawnText(pool.x, pool.y - 22, 'Pearl geyser! Grab the pearls', meta.color);
+    } else if (pool.kind === 'sunken_reliquary') {
+      const junk = rollJunk();
+      this.junkCatches.push(junk.id);
+      this.bonusTokens += 1;
+      let upgraded = false;
+      const deeper = this.fish
+        .filter((f) => f.y > pool.y + 30 && f.y < pool.y + 420)
+        .sort((a, b) => a.y - b.y);
+      for (const f of deeper) {
+        const sp = this.pickSpeciesForDepth(Math.min(1, f.y / (zone.maxDepthMeters * PX_PER_METER)), 3);
+        if (sp && RARITY_ORDER[sp.rarity] > RARITY_ORDER[f.species.rarity]) {
+          f.species = sp;
+          f.isNew = !this.discoveredSet.has(sp.id);
+          upgraded = true;
+          break;
+        }
+      }
+      if (!upgraded) {
+        this.pearlsCollected += Math.max(
+          3,
+          Math.round(3 * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult)
+        );
+      }
+      audio.playPearl(4);
+      this.spawnBurst(pool.x, pool.y, '#f7c8ff', 16);
+      this.spawnText(pool.x, pool.y - 22, 'Reliquary! +Relic & +1 Token', meta.color);
     }
   }
 
@@ -971,6 +1091,7 @@ export class DiveScene {
     this.steadyCooldown = Math.max(0, this.steadyCooldown - dt);
     this.steadyActiveSec = Math.max(0, this.steadyActiveSec - dt);
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    this.updraftTimer = Math.max(0, this.updraftTimer - dt);
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer -= dt;
@@ -1024,7 +1145,9 @@ export class DiveScene {
           junkCatches: [...this.junkCatches],
           snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic'),
           endless: this.endless || undefined,
-          poolsTriggered: this.poolsTriggered
+          poolsTriggered: this.poolsTriggered,
+          bonusTokens: this.bonusTokens || undefined,
+          weatherId: this.weatherId
         });
       }
       return;
@@ -1075,20 +1198,22 @@ export class DiveScene {
 
     // Vertical movement by phase
     if (this.phase === 'descending') {
-      const sinkSpeed = 192 + Math.min(82, (this.hookY / PX_PER_METER) * 1.15);
+      const sinkSpeed =
+        (192 + Math.min(82, (this.hookY / PX_PER_METER) * 1.15)) * (this.updraftTimer > 0 ? 1.55 : 1);
       this.hookY += sinkSpeed * dt;
       this.maxDepthReached = Math.max(this.maxDepthReached, this.hookY / PX_PER_METER);
 
       // Trail bubbles behind sinking hook
-      if (Math.random() < 0.45) {
+      if (Math.random() < (this.updraftTimer > 0 ? 0.85 : 0.45)) {
+        const warmAqua = this.updraftTimer > 0 && Math.random() < 0.65;
         this.particles.push({
-          x: this.hookX + (Math.random() - 0.5) * 8,
+          x: this.hookX + (Math.random() - 0.5) * (warmAqua ? 14 : 8),
           y: this.hookY - 6,
-          vx: (Math.random() - 0.5) * 16,
-          vy: -36 - Math.random() * 24,
-          size: 2 + Math.random() * 2.5,
-          color: '#e6ffff',
-          alpha: 0.55,
+          vx: (Math.random() - 0.5) * 18,
+          vy: (warmAqua ? -58 : -36) - Math.random() * 26,
+          size: (warmAqua ? 2.6 : 2) + Math.random() * 2.5,
+          color: warmAqua ? (Math.random() < 0.5 ? '#ffb570' : '#7ef9ff') : '#e6ffff',
+          alpha: warmAqua ? 0.78 : 0.55,
           life: 0.65,
           maxLife: 0.65,
           kind: 'bubble'
@@ -1104,20 +1229,22 @@ export class DiveScene {
       this.hookCamOffset += (0.34 - this.hookCamOffset) * Math.min(1, 5 * dt);
     } else if (this.phase === 'reeling') {
       const bossFight = !!this.boss && isBossActive(this.boss);
-      const reelSpeed = (235 + Math.min(70, (this.steerMult - 1) * 80)) * (bossFight ? BOSS_REEL_SLOW : 1);
+      const updraftMult = this.updraftTimer > 0 ? (bossFight ? 1.2 : 1.45) : 1;
+      const reelSpeed = (235 + Math.min(70, (this.steerMult - 1) * 80)) * (bossFight ? BOSS_REEL_SLOW : 1) * updraftMult;
       this.hookY -= reelSpeed * dt;
       // The leviathan keeps the line from surfacing until the fight is resolved.
       if (bossFight && this.hookY < BOSS_HOLD_Y) this.hookY = BOSS_HOLD_Y;
 
-      if (Math.random() < 0.5) {
+      if (Math.random() < (this.updraftTimer > 0 ? 0.85 : 0.5)) {
+        const warmAqua = this.updraftTimer > 0 && Math.random() < 0.65;
         this.particles.push({
-          x: this.hookX + (Math.random() - 0.5) * 12,
+          x: this.hookX + (Math.random() - 0.5) * (warmAqua ? 16 : 12),
           y: this.hookY + 8,
-          vx: (Math.random() - 0.5) * 18,
-          vy: 30 + Math.random() * 22,
-          size: 2 + Math.random() * 2.8,
-          color: '#d8fbff',
-          alpha: 0.52,
+          vx: (Math.random() - 0.5) * 20,
+          vy: (warmAqua ? 52 : 30) + Math.random() * 24,
+          size: (warmAqua ? 2.6 : 2) + Math.random() * 2.8,
+          color: warmAqua ? (Math.random() < 0.5 ? '#ffb570' : '#7ef9ff') : '#d8fbff',
+          alpha: warmAqua ? 0.78 : 0.52,
           life: 0.55,
           maxLife: 0.55,
           kind: 'bubble'
@@ -1157,7 +1284,9 @@ export class DiveScene {
           snappedWithMythic: false,
           bossId: getLandedBossId(this.boss, this.bossDef?.id ?? null, false),
           endless: this.endless || undefined,
-          poolsTriggered: this.poolsTriggered
+          poolsTriggered: this.poolsTriggered,
+          bonusTokens: this.bonusTokens || undefined,
+          weatherId: this.weatherId
         });
         return;
       }
@@ -1602,6 +1731,9 @@ export class DiveScene {
     }
     ctx.restore();
 
+    // 3b. Dynamic sky & surface weather effects
+    this.drawDiveWeather(ctx, surfaceSY, depthFrac);
+
     // 4. Max-line-depth horizontal guide rope marker!
     const maxLineSY = this.maxLinePx - this.cameraY;
     if (maxLineSY > -20 && maxLineSY < h + 20) {
@@ -1955,6 +2087,172 @@ export class DiveScene {
     ctx.restore();
   }
 
+  private drawDiveWeather(ctx: CanvasRenderingContext2D, surfaceSY: number, depthFrac: number): void {
+    const w = this.width;
+    const h = this.height;
+    const t = this.time;
+    const surfaceFade = Math.max(0.15, 1 - depthFrac * 0.75);
+    ctx.save();
+
+    if (this.weatherId === 'sunburst') {
+      const topY = Math.max(0, surfaceSY - 120);
+      const glowH = Math.min(h * 0.55, 280);
+      const g = ctx.createLinearGradient(0, topY, 0, topY + glowH);
+      g.addColorStop(0, `rgba(255, 236, 158, ${(0.14 * surfaceFade).toFixed(3)})`);
+      g.addColorStop(0.6, `rgba(255, 224, 130, ${(0.06 * surfaceFade).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 224, 130, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, topY, w, glowH);
+
+      for (let i = 0; i < 10; i++) {
+        const seed = i * 1.9;
+        const x = ((i * 0.11 + t * 0.014) % 1) * w;
+        const y = Math.max(12, surfaceSY + 16) + ((i * 29) % 140) + Math.sin(t * 1.5 + seed) * 5;
+        if (y > h) continue;
+        const alpha = (0.18 + 0.25 * (0.5 + 0.5 * Math.sin(t * 2.5 + seed))) * surfaceFade;
+        ctx.fillStyle = `rgba(255, 242, 178, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 1.5 + (i % 2) * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (this.weatherId === 'reef_drizzle') {
+      if (surfaceSY > -40) {
+        // Rain streaks falling into the waterline
+        ctx.strokeStyle = 'rgba(218, 246, 255, 0.34)';
+        ctx.lineWidth = 1.2;
+        ctx.lineCap = 'round';
+        const rainBottom = Math.max(24, surfaceSY + 34);
+        for (let i = 0; i < 22; i++) {
+          const cycle = (t * (1.85 + (i % 4) * 0.25) + i * 0.31) % 1;
+          const sx = ((i * 0.053 + 0.04) % 1) * w;
+          const sy = cycle * rainBottom;
+          const len = 11 + (i % 3) * 4;
+          ctx.globalAlpha = 0.2 + (1 - cycle) * 0.28;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - len * 0.26, sy + len);
+          ctx.stroke();
+        }
+        // Surface ripples along the waterline
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1.3;
+        for (let i = 0; i < 6; i++) {
+          const phase = (t * 0.72 + i * 0.41) % 1;
+          const rx = w * (0.1 + ((i * 0.16) % 0.8));
+          const ry = surfaceSY + 4 + (i % 2) * 4;
+          ctx.strokeStyle = `rgba(230, 250, 255, ${((1 - phase) * 0.42).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(rx, ry, 7 + phase * 22, 2 + phase * 5, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    } else if (this.weatherId === 'biolum_fog') {
+      // Drifting translucent teal/lavender mist veil across upper/mid water
+      const startY = Math.max(0, surfaceSY - 24);
+      const mistBands = [
+        { yOff: 46, color: 'rgba(110, 238, 224, 0.1)', speed: 0.2, h: 52 },
+        { yOff: 140, color: 'rgba(182, 148, 255, 0.09)', speed: -0.16, h: 60 },
+        { yOff: 240, color: 'rgba(104, 228, 236, 0.08)', speed: 0.14, h: 48 }
+      ];
+      for (let i = 0; i < mistBands.length; i++) {
+        const b = mistBands[i];
+        const by = startY + b.yOff + Math.sin(t * 0.5 + i * 1.8) * 10;
+        if (by - b.h > h || by + b.h < 0) continue;
+        const g = ctx.createLinearGradient(0, by - b.h * 0.5, 0, by + b.h * 0.5);
+        g.addColorStop(0, 'rgba(120, 235, 230, 0)');
+        g.addColorStop(0.5, b.color);
+        g.addColorStop(1, 'rgba(175, 148, 255, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, by - b.h * 0.5, w, b.h);
+      }
+      for (let i = 0; i < 12; i++) {
+        const seed = i * 2.1;
+        const x = ((i * 0.089 + Math.sin(t * 0.24 + seed) * 0.03 + 1) % 1) * w;
+        const y = ((i * 67 + t * 8) % h);
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + seed);
+        const col = i % 2 === 0 ? '130, 252, 232' : '202, 168, 255';
+        ctx.fillStyle = `rgba(${col}, ${(0.14 + pulse * 0.24).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 1.6 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (this.weatherId === 'spring_tide') {
+      // Drifting translucent current ribbons across mid-water
+      const waterTop = Math.max(0, surfaceSY + 24);
+      for (let i = 0; i < 3; i++) {
+        const baseY = waterTop + (h - waterTop) * (0.2 + i * 0.28);
+        const ribbonW = w * 0.7;
+        const offset = ((t * (54 + i * 15) + i * w * 0.44) % (w + ribbonW)) - ribbonW * 0.5;
+        const grad = ctx.createLinearGradient(offset - ribbonW * 0.5, baseY, offset + ribbonW * 0.5, baseY);
+        grad.addColorStop(0, 'rgba(170, 244, 255, 0)');
+        grad.addColorStop(0.4, 'rgba(170, 244, 255, 0.14)');
+        grad.addColorStop(0.6, 'rgba(218, 252, 255, 0.18)');
+        grad.addColorStop(1, 'rgba(170, 244, 255, 0)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 4 - i * 0.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        const startX = offset - ribbonW * 0.5;
+        const endX = offset + ribbonW * 0.5;
+        for (let x = startX; x <= endX; x += 20) {
+          const wy = baseY + Math.sin(x * 0.022 - t * 2.6 + i * 1.6) * (6 + i * 2);
+          if (x === startX) ctx.moveTo(x, wy);
+          else ctx.lineTo(x, wy);
+        }
+        ctx.stroke();
+      }
+    } else if (this.weatherId === 'starfall') {
+      // Twinkling sky stars when sky is visible
+      if (surfaceSY > 10) {
+        for (let i = 0; i < 14; i++) {
+          const seed = i * 1.83;
+          const sx = w * (0.06 + ((i * 0.073) % 0.88));
+          const sy = 10 + ((i * 23) % Math.max(20, Math.floor(surfaceSY - 18)));
+          const twinkle = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(t * 3 + seed * 2), 2);
+          const sz = 2.4 + (i % 3) * 1.2;
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.fillStyle = i % 2 === 0
+            ? `rgba(255, 245, 190, ${(0.28 + twinkle * 0.58).toFixed(3)})`
+            : `rgba(176, 248, 255, ${(0.28 + twinkle * 0.54).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.moveTo(0, -sz);
+          ctx.lineTo(sz * 0.24, -sz * 0.24);
+          ctx.lineTo(sz, 0);
+          ctx.lineTo(sz * 0.24, sz * 0.24);
+          ctx.lineTo(0, sz);
+          ctx.lineTo(-sz * 0.24, sz * 0.24);
+          ctx.lineTo(-sz, 0);
+          ctx.lineTo(-sz * 0.24, -sz * 0.24);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+      // Falling golden-cyan stardust streaks
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const cycle = (t * (0.38 + (i % 3) * 0.1) + i * 0.27) % 1;
+        const sx = w * (0.14 + ((i * 0.18) % 0.78)) - cycle * 44;
+        const sy = Math.max(0, surfaceSY - 120) + cycle * Math.min(h * 0.65, 320);
+        const alpha = Math.sin(cycle * Math.PI) * 0.45 * surfaceFade;
+        if (alpha <= 0.01) continue;
+        const grad = ctx.createLinearGradient(sx + 20, sy - 26, sx, sy);
+        grad.addColorStop(0, 'rgba(148, 242, 255, 0)');
+        grad.addColorStop(0.6, `rgba(172, 246, 255, ${(alpha * 0.65).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(255, 242, 176, ${alpha.toFixed(3)})`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(sx + 20, sy - 26);
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
   private drawBoatAndRod(ctx: CanvasRenderingContext2D, surfaceSY: number): void {
     const bx = this.width * 0.28;
     const by = surfaceSY - 6 + Math.sin(this.time * 2.1) * 3;
@@ -2029,6 +2327,71 @@ export class DiveScene {
     ctx.beginPath();
     ctx.arc(pool.x, sy, pool.radius + 6 + pulse * 10, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Distinctive animated interior motifs for special pools
+    if (pool.kind === 'thermal_updraft') {
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < 3; i++) {
+        const prog = (this.time * 1.45 + pool.phase * 0.25 + i / 3) % 1;
+        const cy = sy + pool.radius * 0.52 - prog * pool.radius * 1.04;
+        const alpha = Math.sin(prog * Math.PI);
+        ctx.globalAlpha = 0.25 + alpha * 0.72;
+        ctx.beginPath();
+        ctx.moveTo(pool.x - 10, cy + 5);
+        ctx.lineTo(pool.x, cy - 4);
+        ctx.lineTo(pool.x + 10, cy + 5);
+        ctx.stroke();
+      }
+    } else if (pool.kind === 'pearl_geyser') {
+      // Inner secondary ring
+      ctx.strokeStyle = '#c8fff5';
+      ctx.lineWidth = 1.6;
+      ctx.globalAlpha = 0.45 + pulse * 0.3;
+      ctx.beginPath();
+      ctx.arc(pool.x, sy, pool.radius * 0.7, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 3 animated rising bubble/pearl dots
+      const offsets = [-9, 0, 9];
+      for (let i = 0; i < 3; i++) {
+        const prog = (this.time * 1.15 + pool.phase * 0.3 + i * 0.33) % 1;
+        const px = pool.x + offsets[i] + Math.sin(this.time * 4 + i * 2) * 2.2;
+        const py = sy + pool.radius * 0.48 - prog * pool.radius * 0.96;
+        const r = i === 1 ? 4.4 : 3.4;
+        ctx.globalAlpha = 0.35 + Math.sin(prog * Math.PI) * 0.65;
+        ctx.fillStyle = i === 1 ? '#fff4b8' : '#e0fffb';
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (pool.kind === 'sunken_reliquary') {
+      // Rotating glowing diamond rune inside the ring
+      ctx.save();
+      ctx.translate(pool.x, sy);
+      ctx.rotate(this.time * 0.85 + pool.phase);
+      const r = 13 + pulse * 2.5;
+      ctx.fillStyle = 'rgba(247, 200, 255, 0.22)';
+      ctx.strokeStyle = '#fff0ff';
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.72 + pulse * 0.28;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r * 0.72, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r * 0.72, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     ctx.globalAlpha = 1;
     ctx.font = '700 11px Fredoka, Nunito, sans-serif';
     ctx.textAlign = 'center';

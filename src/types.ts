@@ -1,6 +1,6 @@
 import type { Egg, MorphId, Visitor } from './data/hatchery';
 import type { AccessoryId, DyeId } from './data/customization';
-import type { FestivalId, MoonPhaseId } from './data/ocean';
+import type { FestivalId, MoonPhaseId, WeatherId } from './data/ocean';
 
 export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral' | 'caldera';
 
@@ -176,6 +176,7 @@ export interface FishInstance {
   lastBredAt?: number;
   dyeId?: DyeId;
   accessoryId?: AccessoryId;
+  trait?: FishTrait;
   sizeFactor: number;
   caughtAt: number;
   hunger: number; // 0..100 (drains over time; below 35 = hungry, slows pearls!)
@@ -217,8 +218,8 @@ export interface SaveState {
   lastSavedAt: number;
 
   // --- Angler progression (save version 4+) ---
-  anglerSkill: number; // 1..375
-  skillRank: number; // 0 Apprentice .. 4 Master
+  anglerSkill: number; // 1..450
+  skillRank: number; // 0 Apprentice .. 5 Grandmaster
   lures: Record<LureId, number>;
   selectedLure: LureId | null;
   ownedBobbers: BobberId[];
@@ -254,6 +255,21 @@ export interface SaveState {
   // --- Thermal Caldera & Harbor Orders (Drop 4) ---
   orders: OrderSlot[];
   orderSeq: number;
+
+  // --- Living Aquarium & Reef Companions (Drop 5) ---
+  ownedCompanions: CompanionId[];
+  activeCompanions: CompanionId[];
+  activeTankId: TankId;
+  unlockedTanks: TankId[];
+  /** Archived state for INACTIVE unlocked wings only. Never contains activeTankId. */
+  tankWings: Partial<Record<TankId, TankWingState>>;
+  /** Custom horizontal position & flip overrides for placed decor in the active wing. */
+  decorLayout: Record<string, DecorPlacement>;
+
+  // --- Dynamic Weather, Tides & Expeditions (Drop 6) ---
+  festivalTokens: number;
+  expeditions: ExpeditionSlot[];
+  weatherSeen: WeatherId[];
 }
 
 export interface DiveCatchItem {
@@ -293,6 +309,10 @@ export interface DiveResult {
   endlessNewRecord?: boolean;
   /** Number of interactive dive pools triggered during this dive. */
   poolsTriggered?: number;
+  /** Bonus Festival Tokens salvaged from Sunken Reliquary pools (kept even on snap). */
+  bonusTokens?: number;
+  /** Hourly ocean weather active during this dive. */
+  weatherId?: WeatherId;
 }
 
 export type GameMode = 'aquarium' | 'dive';
@@ -367,6 +387,11 @@ export interface SaveStats {
   fullMoonDives: number;
   ordersCompleted: number;
   poolsTriggered: number;
+  photosTaken: number;
+  decorArranged: number;
+  companionPearls: number;
+  expeditionsCompleted: number;
+  festivalPurchases: number;
 }
 
 /** One-cast modifiers derived from the selected lure, equipped bobber and skill. */
@@ -471,4 +496,46 @@ export interface HudSnapshot {
   festivalId: FestivalId;
   // Harbor Orders (Drop 4)
   claimableOrders: number;
+  // Living Aquarium (Drop 5)
+  activeTankId: TankId;
+  activeTankName: string;
+  unlockedTankCount: number;
+  arrangeMode: boolean;
+  selectedDecorId: string | null;
+  // Dynamic Weather, Tides & Expeditions (Drop 6)
+  weatherId: WeatherId;
+  festivalTokens: number;
+  readyExpeditions: number;
 }
+
+export type ExpeditionRouteId = 'reef_patrol' | 'wreck_salvage' | 'trench_survey' | 'caldera_chart';
+
+export interface ExpeditionSlot {
+  id: string;
+  routeId: ExpeditionRouteId;
+  fishUid: string;
+  startedAt: number;
+  endsAt: number;
+}
+
+export type CompanionId = 'hermit_crab' | 'cleaner_shrimp' | 'sun_starfish' | 'whale_calf';
+
+export type TankId = 'main' | 'sanctuary' | 'gallery';
+
+export interface DecorPlacement {
+  /** Normalized horizontal position across tank width, clamped 0.08..0.92. */
+  x: number;
+  /** Horizontal mirror flip when true. */
+  flipped?: boolean;
+}
+
+export interface TankWingState {
+  fish: FishInstance[];
+  activeTheme: string;
+  activeDecor: string[];
+  decorLayout: Record<string, DecorPlacement>;
+}
+
+export type FishTrait = 'curious' | 'playful' | 'shy' | 'chill';
+
+export type PhotoFrameId = 'none' | 'polaroid' | 'reef_gold' | 'deep_glass';

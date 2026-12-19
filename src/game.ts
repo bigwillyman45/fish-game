@@ -1,7 +1,16 @@
 import { claimVisitor, createVisitorState, hatchEgg, isWhopper, morphDef, recordMorph, startBreeding, VISITORS } from './data/hatchery';
 import { getDateKey } from './data/fishing';
-import { getMoonPhase, getWeekFestival } from './data/ocean';
+import { getDiveFestivalTokens, getMoonPhase, getOceanWeather, getWeekFestival, isWeatherId, type FestivalId } from './data/ocean';
+import {
+  EXPEDITION_ROUTE_MAP,
+  cancelExpedition,
+  claimExpedition,
+  countReadyExpeditions,
+  isFishOnExpedition,
+  startExpedition
+} from './data/expeditions';
 import { audio } from './audio';
+import { DYE_MAP } from './data/customization';
 import type { AccessoryId, DyeId } from './data/customization';
 import { CRAFT_MAP } from './data/crafting';
 import { LEVIATHAN_MAP } from './data/leviathans';
@@ -15,8 +24,27 @@ import {
   updateOrdersFromDive
 } from './data/orders';
 import {
+  COMPANION_MAP,
+  COMPANIONS,
+  buyOrToggleCompanion,
+  getCompanionHungerDrainMult
+} from './data/companions';
+import {
+  TANK_MAP,
+  TANKS,
+  calculateInactiveWingsPearlRate,
+  flipDecor,
+  moveFishBetweenWings,
+  removeFishFromAllLocations,
+  resetDecorLayout,
+  setDecorPosition,
+  switchTankWing,
+  unlockTankWing
+} from './data/tanks';
+import {
   DECOR_MAP,
   FORAGE_COOLDOWN_SECONDS,
+  HUNGER_DRAIN_PER_SEC,
   HUNGRY_THRESHOLD,
   MAX_BAIT_STOCK,
   MAX_FOOD_STOCK,
@@ -58,6 +86,8 @@ import {
   applyFishAccessory,
   applyFishDye,
   applySkillUps,
+  awardFestivalTokens,
+  buyFestivalOffer,
   canClaimDaily,
   claimDailyReward,
   applyEndlessResult,
@@ -74,6 +104,7 @@ import {
   getClamPearlValue,
   getDecorEffect,
   getEndlessLockReason,
+  isLastFish,
   purchaseAccessory,
   purchaseDye,
   recordLandedCatches,
@@ -96,9 +127,11 @@ import {
 import type {
   ActiveSheet,
   BobberId,
+  CompanionId,
   DecorTapResult,
   DiveModifiers,
   DiveResult,
+  ExpeditionRouteId,
   FishInstance,
   GameMode,
   HudSnapshot,
@@ -106,6 +139,7 @@ import type {
   SaveState,
   ShopTab,
   SupplyId,
+  TankId,
   UpgradeId,
   ZoneId
 } from './types';
@@ -136,9 +170,14 @@ export class TideglassGame {
   private uiTickTimer = 0;
   private decorCooldowns = new Map<string, number>();
   private diveMods: DiveModifiers | null = null;
+  private diveFestivalId: FestivalId | null = null;
   private nextToastAt = 0;
   /** Debug only: the next normal cast always summons its zone's leviathan. */
   private forceBossNextCast = false;
+  private arrangeMode = false;
+  private photoMode = false;
+  private selectedDecorId: string | null = null;
+  private wingPearlAcc = 0;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, wipeEl: HTMLElement | null) {
     this.canvas = canvas;
@@ -189,7 +228,30 @@ export class TideglassGame {
         this.dirtySave = true;
         this.syncUI();
       },
-      onDecorTapped: (decorId) => this.handleDecorTap(decorId)
+      onDecorTapped: (decorId) => this.handleDecorTap(decorId),
+      onCompanionCollectPearl: (amount) => {
+        this.save.pearls += amount;
+        this.save.totalPearlsEarned += amount;
+        this.save.stats.companionPearls = (this.save.stats.companionPearls ?? 0) + amount;
+        this.dirtySave = true;
+        this.syncUI();
+      },
+      onSelectDecor: (decorId) => {
+        this.selectedDecorId = decorId;
+        this.syncUI();
+      },
+      onMoveDecor: (decorId, x) => {
+        if (setDecorPosition(this.save, decorId, x)) {
+          audio.playTap();
+          this.checkAchievements();
+          this.dirtySave = true;
+          this.syncUI();
+        }
+      },
+      onCompanionTapped: (id) => {
+        const c = COMPANION_MAP[id];
+        if (c) this.ui.showToast(`${c.icon} ${c.name}: ${c.bonusLabel}`);
+      }
     });
 
     this.dive = new DiveScene((result) => this.handleDiveFinished(result));
@@ -224,6 +286,10 @@ export class TideglassGame {
       onClaimDaily: () => this.claimDaily(),
       onClaimOrder: (orderId) => this.claimOrder(orderId),
       onRerollOrder: (orderId) => this.rerollOrder(orderId),
+      onBuyFestivalOffer: (offerId) => this.buyFestivalOffer(offerId),
+      onStartExpedition: (routeId, fishUid) => this.startExpedition(routeId, fishUid),
+      onClaimExpedition: (expId) => this.claimExpedition(expId),
+      onCancelExpedition: (expId) => this.cancelExpedition(expId),
       onEnterDerby: () => this.enterDerby(),
       onClaimDerby: () => this.claimDerby(),
       onEquipTitle: (id) => this.equipTitle(id),
@@ -266,6 +332,9 @@ export class TideglassGame {
       onOpenSheet: (sheet) => {
         audio.unlock();
         audio.playTap();
+        this.arrangeMode = false;
+        this.selectedDecorId = null;
+        this.aquarium.setArrangeMode(false);
         this.activeSheet = sheet;
         if (sheet && sheet !== 'customize') {
           this.selectedFish = null;
@@ -308,6 +377,33 @@ export class TideglassGame {
         this.selectedFish = null;
         this.aquarium.clearSelection();
         this.syncUI();
+      },
+      onBuyOrToggleCompanion: (id) => this.buyOrToggleCompanion(id),
+      onSwitchTank: (id) => this.switchTank(id),
+      onUnlockTank: (id) => this.unlockTank(id),
+      onMoveFishToWing: (uid, targetId) => this.moveFishToWing(uid, targetId),
+      onToggleArrangeMode: (force) => this.toggleArrangeMode(force),
+      onFlipSelectedDecor: () => this.flipSelectedDecor(),
+      onResetDecorLayout: () => this.resetCurrentDecorLayout(),
+      onPhotoSaved: () => {
+        this.save.stats.photosTaken = (this.save.stats.photosTaken ?? 0) + 1;
+        this.checkAchievements();
+        this.dirtySave = true;
+        persistSave(this.save);
+        this.syncUI();
+      },
+      onPhotoModeChanged: (enabled) => {
+        this.photoMode = enabled;
+        if (enabled) {
+          this.selectedFish = null;
+          this.aquarium.clearSelection();
+          if (this.arrangeMode) {
+            this.arrangeMode = false;
+            this.selectedDecorId = null;
+            this.aquarium.setArrangeMode(false);
+          }
+        }
+        this.syncUI();
       }
     });
 
@@ -349,7 +445,7 @@ export class TideglassGame {
 
     this.canvas.addEventListener('pointerdown', (e) => {
       audio.unlock();
-      if (this.activeSheet) return;
+      if (this.activeSheet || this.photoMode) return;
       this.canvas.setPointerCapture(e.pointerId);
       const { x, y } = getPos(e);
       if (this.mode === 'aquarium') {
@@ -360,7 +456,7 @@ export class TideglassGame {
     });
 
     this.canvas.addEventListener('pointermove', (e) => {
-      if (this.activeSheet) return;
+      if (this.activeSheet || this.photoMode) return;
       const { x, y } = getPos(e);
       if (this.mode === 'aquarium') {
         this.aquarium.handlePointerMove(x, y);
@@ -369,17 +465,23 @@ export class TideglassGame {
       }
     });
 
-    const endPointer = (e: PointerEvent) => {
+    this.canvas.addEventListener('pointerup', (e) => {
+      if (this.activeSheet || this.photoMode) return;
       const { x, y } = getPos(e);
       if (this.mode === 'aquarium') {
         this.aquarium.handlePointerUp(x, y, this.save);
       } else {
         this.dive.handlePointerUp();
       }
-    };
+    });
 
-    this.canvas.addEventListener('pointerup', endPointer);
-    this.canvas.addEventListener('pointercancel', endPointer);
+    this.canvas.addEventListener('pointercancel', () => {
+      if (this.mode === 'aquarium') {
+        this.aquarium.handlePointerCancel();
+      } else {
+        this.dive.handlePointerUp();
+      }
+    });
 
     window.addEventListener('keydown', (e) => {
       if (this.mode === 'dive') {
@@ -529,8 +631,11 @@ export class TideglassGame {
       return;
     }
     audio.unlock();
-    const mods: DiveModifiers = { ...buildDiveModifiers(this.save), endless };
+    const castDate = new Date();
+    const mods: DiveModifiers = { ...buildDiveModifiers(this.save, castDate), endless };
     this.diveMods = mods;
+    this.diveFestivalId = getWeekFestival(castDate).id;
+    const castWeatherId = getOceanWeather(castDate).id;
     const lure = getEquippedLureDef(this.save);
     if (lure) {
       this.save.lures[lure.id] = Math.max(0, (this.save.lures[lure.id] ?? 0) - 1);
@@ -544,13 +649,18 @@ export class TideglassGame {
     const forceBoss = !endless && this.forceBossNextCast;
     if (!endless) this.forceBossNextCast = false;
     this.dirtySave = true;
+    this.arrangeMode = false;
+    this.selectedDecorId = null;
+    this.aquarium.setArrangeMode(false);
     this.activeSheet = null;
+    this.photoMode = false;
+    this.ui.exitPhotoMode();
     this.selectedFish = null;
     this.aquarium.clearSelection();
     this.transitionWithWipe(() => {
       this.mode = 'dive';
       this.dive.resize(this.width, this.height);
-      this.dive.start(zoneId, this.save, mods, { forceBoss });
+      this.dive.start(zoneId, this.save, mods, { forceBoss, weatherId: castWeatherId });
       this.syncUI();
     });
   }
@@ -589,6 +699,24 @@ export class TideglassGame {
 
     // Night Owl: any finished normal-zone dive (snapped or not) under the Full Moon counts; Endless dives do not.
     if (!result.endless && getMoonPhase().id === 'full') this.save.stats.fullMoonDives += 1;
+
+    // Record hourly weather encountered on this dive.
+    if (result.weatherId && isWeatherId(result.weatherId)) {
+      if (!Array.isArray(this.save.weatherSeen)) this.save.weatherSeen = [];
+      if (!this.save.weatherSeen.includes(result.weatherId)) {
+        this.save.weatherSeen.push(result.weatherId);
+      }
+    }
+
+    const festId = this.diveFestivalId ?? getWeekFestival().id;
+    this.diveFestivalId = null;
+    const diveTokens = getDiveFestivalTokens(result, festId);
+    if (diveTokens > 0) {
+      awardFestivalTokens(this.save, diveTokens);
+      messages.push(
+        `Festival Tokens +${diveTokens}${result.bonusTokens ? ` (incl. +${result.bonusTokens} Reliquary)` : ''}`
+      );
+    }
 
     // Junk salvage is kept even when the line snapped.
     const junk = salvageJunk(this.save, result.junkCatches, this.diveMods?.junkPearlMult ?? 1);
@@ -728,6 +856,10 @@ export class TideglassGame {
       this.ui.showToast(`Placed ${def.name}!`);
     } else if (this.save.activeDecor.includes(id)) {
       this.save.activeDecor = this.save.activeDecor.filter((x) => x !== id);
+      if (this.selectedDecorId === id) {
+        this.selectedDecorId = null;
+        this.aquarium.setSelectedDecor(null);
+      }
       audio.playTap();
     } else {
       this.save.activeDecor.push(id);
@@ -756,7 +888,111 @@ export class TideglassGame {
     this.syncUI();
   }
 
+  private buyOrToggleCompanion(id: CompanionId): void {
+    const result = buyOrToggleCompanion(this.save, id);
+    if (!result) return;
+    const def = COMPANION_MAP[id];
+    if (result === 'bought') {
+      audio.playPurchase();
+      this.ui.showToast(`${def.icon} ${def.name} joined your reef!`);
+    } else if (result === 'activated') {
+      audio.playTap();
+      this.ui.showToast(`${def.icon} ${def.name} is active`);
+    } else {
+      audio.playTap();
+      this.ui.showToast(`${def.icon} ${def.name} is resting`);
+    }
+    this.checkAchievements();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private unlockTank(id: TankId): void {
+    const def = unlockTankWing(this.save, id);
+    if (!def) return;
+    audio.playPurchase();
+    this.ui.showToast(`Unlocked ${def.name}!`);
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private switchTank(id: TankId): void {
+    if (id === this.save.activeTankId || !this.save.unlockedTanks.includes(id)) return;
+    this.aquarium.collectAllPearls();
+    this.selectedFish = null;
+    this.selectedDecorId = null;
+    if (this.arrangeMode) {
+      this.arrangeMode = false;
+      this.aquarium.setArrangeMode(false);
+    }
+    if (!switchTankWing(this.save, id)) return;
+    this.aquarium.resetTransientVisuals();
+    this.aquarium.syncFish(this.save);
+    audio.playBubble(1.1);
+    this.ui.showToast(TANK_MAP[id]?.name ?? id);
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private moveFishToWing(uid: string, targetId: TankId): void {
+    if (isFishOnExpedition(this.save, uid)) {
+      audio.playEmpty();
+      this.ui.showToast('That fish is currently on an expedition!');
+      return;
+    }
+    if (!moveFishBetweenWings(this.save, uid, targetId)) {
+      this.ui.showToast('Target wing is full or unavailable');
+      return;
+    }
+    if (this.selectedFish?.uid === uid && !this.save.tankFish.some((f) => f.uid === uid)) {
+      this.selectedFish = null;
+    }
+    this.aquarium.syncFish(this.save);
+    audio.playBubble(1.1);
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private toggleArrangeMode(force?: boolean): void {
+    this.arrangeMode = force ?? !this.arrangeMode;
+    if (this.arrangeMode) {
+      this.activeSheet = null;
+      this.selectedFish = null;
+      this.aquarium.clearSelection();
+    } else {
+      this.selectedDecorId = null;
+    }
+    this.aquarium.setArrangeMode(this.arrangeMode);
+    audio.playTap();
+    this.syncUI();
+  }
+
+  private flipSelectedDecor(): void {
+    if (!this.selectedDecorId) return;
+    if (!flipDecor(this.save, this.selectedDecorId)) return;
+    audio.playTap();
+    this.checkAchievements();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private resetCurrentDecorLayout(): void {
+    if (!resetDecorLayout(this.save)) return;
+    audio.playTap();
+    this.ui.showToast('Decor positions reset');
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
   private moveFishToTank(uid: string): void {
+    if (isFishOnExpedition(this.save, uid)) {
+      audio.playEmpty();
+      this.ui.showToast('That fish is currently on an expedition!');
+      return;
+    }
     const cap = getTankCapacity(this.save.upgrades.capacity);
     if (this.save.tankFish.length >= cap) {
       this.ui.showToast('Tank is full — upgrade Tank Glass!');
@@ -773,10 +1009,14 @@ export class TideglassGame {
   }
 
   private moveFishToStorage(uid: string): void {
-    const idx = this.save.tankFish.findIndex((f) => f.uid === uid);
-    if (idx < 0) return;
-    const [fish] = this.save.tankFish.splice(idx, 1);
+    if (this.save.storedFish.some((f) => f.uid === uid)) return;
+    const fish = removeFishFromAllLocations(this.save, uid);
+    if (!fish) return;
     this.save.storedFish.push(fish);
+    if (this.selectedFish?.uid === uid) {
+      this.selectedFish = null;
+      this.aquarium.clearSelection();
+    }
     this.aquarium.syncFish(this.save);
     audio.playTap();
     this.dirtySave = true;
@@ -784,15 +1024,13 @@ export class TideglassGame {
   }
 
   private releaseFish(uid: string): void {
-    if (this.save.tankFish.length + this.save.storedFish.length <= 1) return;
-    let idx = this.save.tankFish.findIndex((f) => f.uid === uid);
-    let fish: FishInstance | undefined;
-    if (idx >= 0) {
-      [fish] = this.save.tankFish.splice(idx, 1);
-    } else {
-      idx = this.save.storedFish.findIndex((f) => f.uid === uid);
-      if (idx >= 0) [fish] = this.save.storedFish.splice(idx, 1);
+    if (isFishOnExpedition(this.save, uid)) {
+      audio.playEmpty();
+      this.ui.showToast('That fish is currently on an expedition!');
+      return;
     }
+    if (isLastFish(this.save)) return;
+    const fish = removeFishFromAllLocations(this.save, uid);
     if (!fish) return;
     const sp = SPECIES_MAP[fish.speciesId];
     const value = sp ? sp.sellValue : 10;
@@ -832,7 +1070,16 @@ export class TideglassGame {
 
   private resetProgress(): void {
     this.save = clearSave();
+    this.arrangeMode = false;
+    this.selectedDecorId = null;
+    this.aquarium.setArrangeMode(false);
+    this.aquarium.resetTransientVisuals();
+    this.wingPearlAcc = 0;
+    this.diveMods = null;
+    this.diveFestivalId = null;
     this.activeSheet = null;
+    this.photoMode = false;
+    this.ui.exitPhotoMode();
     this.selectedFish = null;
     this.lastResult = null;
     this.pendingPearls = 0;
@@ -953,8 +1200,9 @@ export class TideglassGame {
 
   private claimDaily(): void {
     if (!claimDailyReward(this.save)) return;
+    awardFestivalTokens(this.save, 3);
     audio.playPurchase();
-    this.ui.showToast('Dock Daily reward claimed!');
+    this.ui.showToast('Dock Daily reward claimed! +3 Festival Tokens');
     this.checkAchievements();
     this.dirtySave = true;
     persistSave(this.save);
@@ -964,10 +1212,84 @@ export class TideglassGame {
   private claimOrder(orderId: string): void {
     const res = claimOrder(this.save, orderId);
     if (!res) return;
+    awardFestivalTokens(this.save, 2);
     this.grantXp(res.xp);
     audio.playPurchase();
-    this.queueToast(`Order complete! +${res.pearls} pearls · +${res.xp} XP`);
+    this.queueToast(`Order complete! +${res.pearls} pearls · +${res.xp} XP · +2 tokens`);
     this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private buyFestivalOffer(offerId: string): void {
+    const offer = buyFestivalOffer(this.save, offerId, getWeekFestival().id);
+    if (!offer) {
+      audio.playEmpty();
+      this.ui.showToast('Cannot claim that offer right now');
+      return;
+    }
+    audio.playPurchase();
+    this.ui.showToast(`${offer.name} claimed!`);
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private startExpedition(routeId: ExpeditionRouteId, fishUid: string): void {
+    const slot = startExpedition(this.save, routeId, fishUid);
+    if (!slot) {
+      audio.playEmpty();
+      this.ui.showToast('Cannot dispatch that scout right now');
+      return;
+    }
+    audio.playBubble(1.2);
+    this.ui.showToast(`${EXPEDITION_ROUTE_MAP[routeId].name} departed!`);
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private claimExpedition(expId: string): void {
+    const beforeCount = this.save.expeditions.length;
+    const res = claimExpedition(this.save, expId);
+    if (!res) {
+      if (this.save.expeditions.length !== beforeCount) {
+        this.dirtySave = true;
+        persistSave(this.save);
+        this.syncUI();
+      }
+      return;
+    }
+    this.grantXp(res.xp);
+    audio.playPearl(3);
+    const lureName = LURE_MAP[res.lureId]?.name ?? res.lureId;
+    const relicPart =
+      res.junkIds.length > 0
+        ? `, +${res.junkIds.length} relic${res.junkIds.length === 1 ? '' : 's'}`
+        : '';
+    const dyePart = res.unlockedDyeId ? ` · Dye: ${DYE_MAP[res.unlockedDyeId]?.name ?? res.unlockedDyeId}` : '';
+    const affPart = res.affinity ? ' · Affinity!' : '';
+    this.queueToast(
+      `${res.routeName}: +${res.pearls} pearls, +${res.xp} XP, +${res.tokens} tokens, +${res.lureCount} ${lureName}${relicPart}${dyePart}${affPart}`
+    );
+    if (res.bondTierUp) {
+      this.queueToast(`${res.fishName} is now a ${res.bondTierUp}!`);
+    }
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private cancelExpedition(expId: string): void {
+    if (!cancelExpedition(this.save, expId)) {
+      this.syncUI();
+      return;
+    }
+    audio.playTap();
+    this.ui.showToast('Scout recalled');
     this.dirtySave = true;
     persistSave(this.save);
     this.syncUI();
@@ -1009,8 +1331,7 @@ export class TideglassGame {
   }
 
   private renameFish(uid: string, nickname: string): void {
-    const fish =
-      this.save.tankFish.find((f) => f.uid === uid) ?? this.save.storedFish.find((f) => f.uid === uid);
+    const fish = findFishByUid(this.save, uid);
     if (!fish) return;
     const name = nickname.trim().slice(0, 16);
     if (name) fish.nickname = name;
@@ -1182,6 +1503,33 @@ export class TideglassGame {
       for (const o of this.save.orders) o.progress = o.target;
       return 'Orders ready to claim';
     });
+    add('Unlock Wings & Companions', () => {
+      for (const t of TANKS) {
+        if (!this.save.unlockedTanks.includes(t.id)) {
+          this.save.unlockedTanks.push(t.id);
+        }
+        if (t.id !== this.save.activeTankId && !this.save.tankWings[t.id]) {
+          this.save.tankWings[t.id] = {
+            fish: [],
+            activeTheme: this.save.ownedThemes.includes(t.defaultTheme) ? t.defaultTheme : 'lagoon',
+            activeDecor: [],
+            decorLayout: {}
+          };
+        }
+      }
+      for (const c of COMPANIONS) {
+        if (!this.save.ownedCompanions.includes(c.id)) this.save.ownedCompanions.push(c.id);
+        if (!this.save.activeCompanions.includes(c.id)) this.save.activeCompanions.push(c.id);
+      }
+      this.checkAchievements();
+      return 'All wings & companions unlocked';
+    });
+    add('Finish Expeditions & +20 Tokens', () => {
+      for (const e of this.save.expeditions ?? []) e.endsAt = 0;
+      this.save.festivalTokens = (this.save.festivalTokens ?? 0) + 20;
+      this.checkAchievements();
+      return 'Expeditions finished & +20 Festival Tokens';
+    });
     document.body.appendChild(panel);
   }
 
@@ -1248,7 +1596,15 @@ export class TideglassGame {
       bossTelegraphSec: diveStats.bossTelegraphSec,
       moonPhase: getMoonPhase().id,
       festivalId: getWeekFestival().id,
-      claimableOrders: countClaimableOrders(this.save)
+      weatherId: getOceanWeather().id,
+      festivalTokens: this.save.festivalTokens ?? 0,
+      readyExpeditions: countReadyExpeditions(this.save, now),
+      claimableOrders: countClaimableOrders(this.save),
+      activeTankId: this.save.activeTankId,
+      activeTankName: TANK_MAP[this.save.activeTankId]?.name ?? 'Main Lagoon',
+      unlockedTankCount: this.save.unlockedTanks.length,
+      arrangeMode: this.arrangeMode,
+      selectedDecorId: this.selectedDecorId
     };
   }
 
@@ -1269,6 +1625,24 @@ export class TideglassGame {
 
     if (this.mode === 'aquarium') {
       this.aquarium.update(dt, this.save);
+      const hungerDrain = HUNGER_DRAIN_PER_SEC * getCompanionHungerDrainMult(this.save.activeCompanions) * 0.5 * dt;
+      for (const def of TANKS) {
+        if (def.id === this.save.activeTankId || !this.save.unlockedTanks.includes(def.id)) continue;
+        const wing = this.save.tankWings[def.id];
+        if (!wing) continue;
+        for (const f of wing.fish) f.hunger = Math.max(0, f.hunger - hungerDrain);
+      }
+      const inactiveRate = calculateInactiveWingsPearlRate(this.save);
+      if (inactiveRate > 0) {
+        this.wingPearlAcc += (inactiveRate / 60) * dt;
+        const gained = Math.floor(this.wingPearlAcc);
+        if (gained > 0) {
+          this.wingPearlAcc -= gained;
+          this.save.pearls += gained;
+          this.save.totalPearlsEarned += gained;
+          this.dirtySave = true;
+        }
+      }
       this.aquarium.render(this.ctx, this.save);
     } else {
       this.dive.update(dt);

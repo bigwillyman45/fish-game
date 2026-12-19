@@ -1,6 +1,7 @@
 import type { FishInstance, SaveState } from '../types';
 import { getBondTier, getTankCapacity, SPECIES, SPECIES_MAP } from './catalog';
 import { hashString, RARE_MAP } from './fishing';
+import { getAllTankFish } from './tanks';
 
 export const MORPH_LIST = [
   { id: 'normal', name: 'Natural', weight: 62, hueShift: 0, satMult: 1, lightMult: 1, pearlBonusPct: 0 },
@@ -65,7 +66,15 @@ export function eligibleParents(save: SaveState, now: number) {
     f.uid !== save.breeding?.parentA && f.uid !== save.breeding?.parentB);
 }
 export function breedingDuration(save: SaveState) {
-  return BREED_DURATION_MS * (save.activeDecor.includes('seahorse_carousel') ? .75 : 1);
+  const hasCarousel =
+    save.activeDecor.includes('seahorse_carousel') ||
+    Object.entries(save.tankWings ?? {}).some(
+      ([tid, w]) =>
+        tid !== save.activeTankId &&
+        (save.unlockedTanks ?? []).includes(tid as SaveState['activeTankId']) &&
+        !!w?.activeDecor?.includes('seahorse_carousel')
+    );
+  return BREED_DURATION_MS * (hasCarousel ? .75 : 1);
 }
 export function rollEgg(a: FishInstance, b: FishInstance, now: number, duration: number, rng = Math.random): Egg {
   let babySpeciesId = rng() < .5 ? a.speciesId : b.speciesId;
@@ -138,7 +147,7 @@ export function visitorRequest(v: Visitor) {
 }
 export function isVisitorRequestMet(save: SaveState) {
   const v = save.visitor;
-  return save.tankFish.some(f => {
+  return getAllTankFish(save).some(f => {
     switch (v?.requestKind) {
       case 'show_rare': return ['rare', 'mythic'].includes(SPECIES_MAP[f.speciesId].rarity);
       case 'show_whopper': return f.sizeFactor >= WHOPPER_SIZE_FACTOR;

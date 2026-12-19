@@ -11,9 +11,16 @@ import {
   getDecorPearlMultiplier,
   getPlayerLevelPearlBonus
 } from '../data/catalog';
-import type { DecorDef, DecorTapResult, FishInstance, SaveState } from '../types';
+import type { CompanionId, DecorDef, DecorTapResult, FishInstance, FishTrait, SaveState } from '../types';
+import {
+  getAutoCollectIntervalSec,
+  getCompanionHungerDrainMult,
+  getCompanionPearlMultiplier,
+  getFishTrait
+} from '../data/companions';
+import { clampDecorX, getDecorPlacement } from '../data/tanks';
 import { fishPearlBonus, type MorphId } from '../data/hatchery';
-import { getMuseumTankBonusPct } from '../data/ocean';
+import { getMuseumTankBonusPct, getOceanWeather, type WeatherId } from '../data/ocean';
 import { getDyedSpecies } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
 import { drawFish } from './fishRenderer';
@@ -25,6 +32,7 @@ interface SwimFish {
   morph?: MorphId;
   dyeId?: DyeId;
   accessoryId?: AccessoryId;
+  trait: FishTrait;
   x: number;
   y: number;
   vx: number;
@@ -101,7 +109,13 @@ export interface AquariumCallbacks {
   onFishFed: (fishUid: string, xpGain: number) => void;
   /** Called when the player taps a decorative item placed in the tank. */
   onDecorTapped: (decorId: string) => DecorTapResult;
+  onCompanionCollectPearl?: (amount: number) => void;
+  onSelectDecor?: (decorId: string | null) => void;
+  onMoveDecor?: (decorId: string, x: number) => void;
+  onCompanionTapped?: (companionId: CompanionId) => void;
 }
+
+const SHELTER_KINDS = new Set(['driftwood', 'kelp', 'coral_fan', 'anemone', 'ruins', 'lantern_post']);
 
 export class AquariumScene {
   private width = 390;
@@ -116,12 +130,37 @@ export class AquariumScene {
   private selectedUid: string | null = null;
   private pointerDown = false;
   private pointerMoved = false;
-  private lastPointerX = 0;
-  private lastPointerY = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private dragOffsetX = 0;
   private passiveTimer = 0;
   private bubbleSpawnTimer = 0;
   private initialized = false;
   private callbacks: AquariumCallbacks;
+  private lastSave: SaveState | null = null;
+  private arrangeMode = false;
+  private selectedDecorId: string | null = null;
+  private draggingDecorId: string | null = null;
+  private dragDecorPreviewX: number | null = null;
+  private dragMoved = false;
+  private lastTapX = 0;
+  private lastTapY = 0;
+  private interestTimer = 0;
+  private crabX = 0.28;
+  private crabFacing: 1 | -1 = 1;
+  private crabWalkPhase = 0;
+  private crabCollectTimer = 4.5;
+  private crabHopTimer = 0;
+  private shrimpX = 0.62;
+  private shrimpFacing: 1 | -1 = -1;
+  private shrimpPhase = 0;
+  private shrimpHopTimer = 0;
+  private shrimpSparkleTimer = 1.6;
+  private starfishX = 0.78;
+  private starfishHappyTimer = 0;
+  private whale = { active: false, x: -120, y: 0.28, dir: 1 as 1 | -1, cooldown: 3.5, phase: 0, happyTimer: 0 };
+  private whaleBubbleTimer = 0;
+  private weatherOverride: WeatherId | null = null;
 
   constructor(callbacks: AquariumCallbacks) {
     this.callbacks = callbacks;
@@ -189,7 +228,65 @@ export class AquariumScene {
     }
   }
 
+  setArrangeMode(enabled: boolean): void {
+    if (enabled === this.arrangeMode) return;
+    this.arrangeMode = enabled;
+    this.pointerDown = false;
+    this.pointerMoved = false;
+    this.dragMoved = false;
+    this.dragOffsetX = 0;
+    if (enabled) {
+      if (this.selectedUid) {
+        this.selectedUid = null;
+        this.callbacks.onSelectFish(null);
+      }
+    } else {
+      this.selectedDecorId = null;
+      this.draggingDecorId = null;
+      this.dragDecorPreviewX = null;
+    }
+  }
+
+  setSelectedDecor(decorId: string | null): void {
+    this.selectedDecorId = decorId;
+  }
+
+  setWeatherOverride(id: WeatherId | null): void {
+    this.weatherOverride = id;
+  }
+
+  resetTransientVisuals(): void {
+    this.flakes = [];
+    this.particles = [];
+    this.selectedUid = null;
+    this.selectedDecorId = null;
+    this.draggingDecorId = null;
+    this.dragDecorPreviewX = null;
+    this.interestTimer = 0;
+  }
+
+  /** Resolved decor x in pixels (live drag preview aware). */
+  private decorPx(d: DecorDef, save: SaveState | null): number {
+    if (this.draggingDecorId === d.id && this.dragDecorPreviewX !== null) {
+      return this.dragDecorPreviewX * this.width;
+    }
+    return getDecorPlacement(d.id, save?.decorLayout).x * this.width;
+  }
+
+  private decorFlipped(d: DecorDef, save: SaveState | null): boolean {
+    return getDecorPlacement(d.id, save?.decorLayout).flipped;
+  }
+
+  private decorHitCenterX(d: DecorDef, save: SaveState | null): number {
+    const fx = this.decorPx(d, save);
+    if (d.kind === 'lantern_post') {
+      return fx + (this.decorFlipped(d, save) ? -14 : 14) * d.scale;
+    }
+    return fx;
+  }
+
   syncFish(save: SaveState): void {
+    this.lastSave = save;
     const existing = new Map(this.swimmers.map((s) => [s.uid, s]));
     const next: SwimFish[] = [];
     const usableH = Math.max(120, this.sandY() - this.topSafeY() - 40);
@@ -203,6 +300,7 @@ export class AquariumScene {
         found.morph = inst.morph;
         found.dyeId = inst.dyeId;
         found.accessoryId = inst.accessoryId;
+        found.trait = getFishTrait(inst);
         found.hunger = Math.max(0, Math.min(100, inst.hunger));
         next.push(found);
       } else {
@@ -218,6 +316,7 @@ export class AquariumScene {
           morph: inst.morph,
           dyeId: inst.dyeId,
           accessoryId: inst.accessoryId,
+          trait: getFishTrait(inst),
           x,
           y,
           vx: facing * (20 + Math.random() * 20),
@@ -318,8 +417,24 @@ export class AquariumScene {
   handlePointerDown(x: number, y: number): void {
     this.pointerDown = true;
     this.pointerMoved = false;
-    this.lastPointerX = x;
-    this.lastPointerY = y;
+    this.dragMoved = false;
+    this.pointerDownX = x;
+    this.pointerDownY = y;
+
+    if (this.arrangeMode) {
+      const save = this.lastSave;
+      if (!save) return;
+      const hit = this.findDecorAt(x, y, save, true);
+      if (hit) {
+        this.selectedDecorId = hit.id;
+        this.draggingDecorId = hit.id;
+        const curPx = this.decorPx(hit, save);
+        this.dragOffsetX = curPx - x;
+        this.dragDecorPreviewX = getDecorPlacement(hit.id, save.decorLayout).x;
+        this.callbacks.onSelectDecor?.(hit.id);
+      }
+      return;
+    }
 
     // Immediately collect any pearl under finger
     if (this.tryCollectPearlNear(x, y, 36)) return;
@@ -327,19 +442,63 @@ export class AquariumScene {
 
   handlePointerMove(x: number, y: number): void {
     if (!this.pointerDown) return;
-    if (Math.hypot(x - this.lastPointerX, y - this.lastPointerY) > 10) {
+    const totalDist = Math.hypot(x - this.pointerDownX, y - this.pointerDownY);
+    if (totalDist > 10) {
       this.pointerMoved = true;
     }
-    this.lastPointerX = x;
-    this.lastPointerY = y;
+    if (this.arrangeMode) {
+      if (this.draggingDecorId) {
+        if (this.dragMoved || totalDist > 6) {
+          this.dragMoved = true;
+          this.dragDecorPreviewX = clampDecorX((x + this.dragOffsetX) / this.width);
+        }
+      }
+      return;
+    }
     // Smooth swipe-to-collect pearls
     this.tryCollectPearlNear(x, y, 42);
   }
 
-  handlePointerUp(x: number, y: number, save: SaveState): void {
-    const wasTap = this.pointerDown && !this.pointerMoved;
+  handlePointerCancel(): void {
     this.pointerDown = false;
+    this.pointerMoved = false;
+    this.draggingDecorId = null;
+    this.dragDecorPreviewX = null;
+    this.dragMoved = false;
+    this.dragOffsetX = 0;
+  }
+
+  handlePointerUp(x: number, y: number, save: SaveState): void {
+    this.lastSave = save;
+    const wasTap = this.pointerDown && !this.pointerMoved;
+    const wasDown = this.pointerDown;
+    this.pointerDown = false;
+
+    if (this.arrangeMode) {
+      if (!wasDown) return;
+      if (this.draggingDecorId) {
+        const id = this.draggingDecorId;
+        const nextX = clampDecorX((x + this.dragOffsetX) / this.width);
+        const moved = this.dragMoved;
+        this.draggingDecorId = null;
+        this.dragDecorPreviewX = null;
+        this.dragMoved = false;
+        this.dragOffsetX = 0;
+        if (moved) this.callbacks.onMoveDecor?.(id, nextX);
+      } else if (wasTap) {
+        this.selectedDecorId = null;
+        this.callbacks.onSelectDecor?.(null);
+      }
+      return;
+    }
+
     if (!wasTap) return;
+
+    if (y > this.topSafeY() - 24 && y < this.sandY()) {
+      this.lastTapX = x;
+      this.lastTapY = y;
+      this.interestTimer = 3.2;
+    }
 
     // Check pearl tap first
     if (this.tryCollectPearlNear(x, y, 38)) return;
@@ -363,16 +522,74 @@ export class AquariumScene {
       hit.vy -= 36;
       hit.vx += (Math.random() < 0.5 ? -1 : 1) * 28;
       this.selectedUid = hit.uid;
-      this.spawnHeart(hit.x, hit.y - 22);
-      this.spawnSparkles(hit.x, hit.y, SPECIES_MAP[hit.speciesId]?.glowColor ?? '#ffffff', 6);
-      audio.playBubble(1.2);
+      const glow = SPECIES_MAP[hit.speciesId]?.glowColor ?? '#ffffff';
+      switch (hit.trait) {
+        case 'curious':
+          this.spawnSparkles(hit.x, hit.y, glow, 12);
+          this.spawnText(hit.x, hit.y - 26, '✦', '#fff3b0');
+          audio.playBubble(1.3);
+          break;
+        case 'playful':
+          hit.vy -= 30;
+          hit.vx += (hit.facing as number) * 40;
+          for (let i = 0; i < 4; i++) {
+            this.particles.push({
+              x: hit.x + (Math.random() - 0.5) * 24,
+              y: hit.y + (Math.random() - 0.5) * 12,
+              vx: (Math.random() - 0.5) * 20,
+              vy: -40 - Math.random() * 30,
+              size: 2.5 + Math.random() * 3.5,
+              color: '#e8ffff',
+              alpha: 0.6,
+              life: 1.3,
+              maxLife: 1.3,
+              kind: 'bubble'
+            });
+          }
+          this.spawnHeart(hit.x, hit.y - 22);
+          this.spawnSparkles(hit.x, hit.y, glow, 4);
+          audio.playBubble(1.5);
+          break;
+        case 'shy':
+          hit.vx += (hit.x > this.width / 2 ? 1 : -1) * 70;
+          hit.vy *= 0.4;
+          this.spawnHeart(hit.x, hit.y - 22);
+          this.particles.push({
+            x: hit.x,
+            y: hit.y - 14,
+            vx: 0,
+            vy: -22,
+            size: 10,
+            color: '#ffb3c6',
+            alpha: 1,
+            life: 1.1,
+            maxLife: 1.1,
+            kind: 'heart'
+          });
+          audio.playBubble(0.9);
+          break;
+        default:
+          hit.vy *= 0.3;
+          hit.vx *= 0.5;
+          this.spawnText(hit.x, hit.y - 26, '♪', '#d6f7ff');
+          this.spawnHeart(hit.x, hit.y - 22);
+          this.spawnSparkles(hit.x, hit.y, glow, 3);
+          audio.playBubble(0.8);
+          break;
+      }
       const inst = save.tankFish.find((i) => i.uid === hit!.uid) ?? null;
       this.callbacks.onSelectFish(inst);
       return;
     }
 
-    // Interactive decor (after pearls and fish, before empty-tank feeding)
+    // Sandbed companion critters (foreground)
+    if (this.tryTapSandCompanion(x, y, save)) return;
+
+    // Interactive decor (after pearls, fish, and sand critters)
     if (this.tryTapDecor(x, y, save)) return;
+
+    // Deep backdrop companion (whale calf swims behind decor & fish)
+    if (this.tryTapDeepCompanion(x, y, save)) return;
 
     // Clear fish selection and drop cozy food flakes!
     if (this.selectedUid) {
@@ -384,6 +601,117 @@ export class AquariumScene {
     }
   }
 
+  private companionY(id: CompanionId): number {
+    const sandTop = this.sandY();
+    if (id === 'hermit_crab') {
+      const hop = this.crabHopTimer > 0 ? Math.sin(Math.PI * (1 - this.crabHopTimer / 0.6)) * 26 : 0;
+      return sandTop + 22 - hop;
+    }
+    if (id === 'cleaner_shrimp') {
+      const hop = this.shrimpHopTimer > 0 ? Math.sin(Math.PI * (1 - this.shrimpHopTimer / 0.6)) * 30 : 0;
+      return sandTop + 12 + Math.sin(this.shrimpPhase * 1.3) * 2.5 - hop;
+    }
+    if (id === 'sun_starfish') return sandTop + 34;
+    return this.whale.y * this.height;
+  }
+
+  private tryTapSandCompanion(x: number, y: number, save: SaveState): boolean {
+    const active = save.activeCompanions ?? [];
+    const cands: Array<{ id: CompanionId; px: number; py: number; r: number }> = [];
+    if (active.includes('hermit_crab')) cands.push({ id: 'hermit_crab', px: this.crabX * this.width, py: this.companionY('hermit_crab'), r: 30 });
+    if (active.includes('cleaner_shrimp')) cands.push({ id: 'cleaner_shrimp', px: this.shrimpX * this.width, py: this.companionY('cleaner_shrimp'), r: 28 });
+    if (active.includes('sun_starfish')) cands.push({ id: 'sun_starfish', px: this.starfishX * this.width, py: this.companionY('sun_starfish'), r: 32 });
+    let best: (typeof cands)[number] | null = null;
+    let bestD = Infinity;
+    for (const c of cands) {
+      const d = Math.hypot(x - c.px, y - c.py);
+      if (d <= c.r && d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (!best) return false;
+    switch (best.id) {
+      case 'hermit_crab':
+        this.crabHopTimer = 0.6;
+        this.spawnSparkles(best.px, best.py - 8, '#ffb88c', 6);
+        this.spawnHeart(best.px, best.py - 20);
+        audio.playBubble(1.3);
+        break;
+      case 'cleaner_shrimp':
+        this.shrimpHopTimer = 0.6;
+        this.spawnSparkles(best.px, best.py - 8, '#9cffd8', 8);
+        this.spawnHeart(best.px, best.py - 20);
+        audio.playBubble(1.4);
+        break;
+      case 'sun_starfish':
+        this.starfishHappyTimer = 1.6;
+        this.spawnSparkles(best.px, best.py - 6, '#fff1a8', 9);
+        this.spawnHeart(best.px, best.py - 22);
+        audio.playBubble(1.1);
+        break;
+      default:
+        break;
+    }
+    this.callbacks.onCompanionTapped?.(best.id);
+    return true;
+  }
+
+  private tryTapDeepCompanion(x: number, y: number, save: SaveState): boolean {
+    const active = save.activeCompanions ?? [];
+    if (!active.includes('whale_calf') || !this.whale.active) return false;
+    const wx = this.whale.x;
+    const wy = this.companionY('whale_calf');
+    const norm = ((x - wx) / 68) ** 2 + ((y - wy) / 30) ** 2;
+    if (norm > 1) return false;
+    this.whale.happyTimer = 2.2;
+    this.spawnSparkles(wx, wy, '#bff3ff', 10);
+    this.spawnHeart(wx, wy - 30);
+    for (let i = 0; i < 6; i++) {
+      this.particles.push({
+        x: wx + (Math.random() - 0.5) * 60,
+        y: wy - 10,
+        vx: (Math.random() - 0.5) * 10,
+        vy: -45 - Math.random() * 30,
+        size: 3 + Math.random() * 4,
+        color: '#e8ffff',
+        alpha: 0.6,
+        life: 1.8,
+        maxLife: 1.8,
+        kind: 'bubble'
+      });
+    }
+    audio.playBubble(0.7);
+    this.callbacks.onCompanionTapped?.('whale_calf');
+    return true;
+  }
+
+  private findDecorAt(x: number, y: number, save: SaveState, byLayer: boolean): DecorDef | null {
+    const sandTop = this.sandY();
+    const rank: Record<string, number> = { front: 0, mid: 1, back: 2 };
+    let best: DecorDef | null = null;
+    let bestKey = Infinity;
+    for (const id of save.activeDecor) {
+      const d = DECOR_MAP[id];
+      if (!d) continue;
+      const anchorX = this.decorPx(d, save);
+      const cx = this.decorHitCenterX(d, save);
+      const halfW = Math.max(34, 42 * d.scale);
+      const top = sandTop - 105 * d.scale;
+      const hitBody = Math.abs(x - cx) <= halfW && y >= top && y <= sandTop + 26;
+      const hitPill = byLayer && Math.abs(x - anchorX) <= Math.max(halfW, 32) && y >= sandTop + 24 && y <= sandTop + 54;
+      if (hitBody || hitPill) {
+        const dist = Math.min(Math.abs(x - cx), Math.abs(x - anchorX));
+        const key = byLayer ? (rank[d.layer] ?? 3) * 10000 + dist : dist;
+        if (key < bestKey) {
+          bestKey = key;
+          best = d;
+        }
+      }
+    }
+    return best;
+  }
+
   private tryTapDecor(x: number, y: number, save: SaveState): boolean {
     const sandTop = this.sandY();
     let best: DecorDef | null = null;
@@ -391,11 +719,11 @@ export class AquariumScene {
     for (const id of save.activeDecor) {
       const d = DECOR_MAP[id];
       if (!d) continue;
-      const fx = d.defaultX * this.width;
+      const cx = this.decorHitCenterX(d, save);
       const halfW = Math.max(30, 36 * d.scale);
       const top = sandTop - 105 * d.scale;
-      if (Math.abs(x - fx) <= halfW && y >= top && y <= sandTop + 10) {
-        const dist = Math.abs(x - fx);
+      if (Math.abs(x - cx) <= halfW && y >= top && y <= sandTop + 10) {
+        const dist = Math.abs(x - cx);
         if (dist < bestDist) {
           bestDist = dist;
           best = d;
@@ -404,13 +732,13 @@ export class AquariumScene {
     }
     if (!best) return false;
     const res = this.callbacks.onDecorTapped(best.id);
-    if (res && res.triggered) this.playDecorEffect(best, res);
+    if (res && res.triggered) this.playDecorEffect(best, res, save);
     return true;
   }
 
-  private playDecorEffect(d: DecorDef, res: DecorTapResult): void {
+  private playDecorEffect(d: DecorDef, res: DecorTapResult, save: SaveState): void {
     const sandTop = this.sandY();
-    const fx = d.defaultX * this.width;
+    const fx = this.decorPx(d, save);
     const midY = sandTop - 50 * d.scale;
     const glow = d.glowColor ?? d.primaryColor;
     const bubbles = (count: number, spread: number): void => {
@@ -511,7 +839,10 @@ export class AquariumScene {
   }
 
   update(dt: number, save: SaveState): void {
+    this.lastSave = save;
     this.time += dt;
+    this.interestTimer = Math.max(0, this.interestTimer - dt);
+    const hungerDrainMult = getCompanionHungerDrainMult(save.activeCompanions);
     const sandTop = this.sandY();
     const topY = this.topSafeY();
     const usableH = Math.max(120, sandTop - topY - 40);
@@ -520,7 +851,7 @@ export class AquariumScene {
     // Live drops use the same multiplier stack as calculateTankPearlRate (decor, level, collection, museum).
     const collectionMult = getCollectionPearlMultiplier(save.discoveries);
     const museumMult = 1 + getMuseumTankBonusPct(save.museumClaimed) / 100;
-    const pearlMult = decorMult * levelMult * collectionMult * museumMult;
+    const pearlMult = decorMult * levelMult * collectionMult * museumMult * getCompanionPearlMultiplier(save.activeCompanions);
     const fishMap = new Map<string, FishInstance>();
     for (const inst of save.tankFish) {
       fishMap.set(inst.uid, inst);
@@ -545,7 +876,7 @@ export class AquariumScene {
         const d = DECOR_MAP[id];
         if (d && d.kind === 'thermal_vent') {
           this.particles.push({
-            x: d.defaultX * this.width + 3 * d.scale + (Math.random() - 0.5) * 10,
+            x: this.decorPx(d, save) + (this.decorFlipped(d, save) ? -3 : 3) * d.scale + (Math.random() - 0.5) * 10,
             y: sandTop - 4 - 68 * d.scale,
             vx: (Math.random() - 0.5) * 10,
             vy: -30 - Math.random() * 24,
@@ -559,7 +890,7 @@ export class AquariumScene {
         }
         if (d && d.kind === 'volcano') {
           this.particles.push({
-            x: d.defaultX * this.width + (Math.random() - 0.5) * 14,
+            x: this.decorPx(d, save) + (Math.random() - 0.5) * 14,
             y: sandTop - 44 * d.scale,
             vx: (Math.random() - 0.5) * 12,
             vy: -45 - Math.random() * 28,
@@ -633,10 +964,10 @@ export class AquariumScene {
 
       const inst = fishMap.get(s.uid);
       if (inst) {
-        inst.hunger = Math.max(0, inst.hunger - HUNGER_DRAIN_PER_SEC * dt);
+        inst.hunger = Math.max(0, inst.hunger - HUNGER_DRAIN_PER_SEC * dt * hungerDrainMult);
         s.hunger = inst.hunger;
       } else {
-        s.hunger = Math.max(0, s.hunger - HUNGER_DRAIN_PER_SEC * dt);
+        s.hunger = Math.max(0, s.hunger - HUNGER_DRAIN_PER_SEC * dt * hungerDrainMult);
       }
       const isHungry = s.hunger < HUNGRY_THRESHOLD;
 
@@ -649,7 +980,7 @@ export class AquariumScene {
       let seekingFood = false;
       let foodIdx = -1;
       if (this.flakes.length > 0) {
-        let best = isHungry ? 280 : 240;
+        let best = (isHungry ? 280 : 240) + (s.trait === 'curious' ? 70 : 0);
         for (let i = 0; i < this.flakes.length; i++) {
           const fl = this.flakes[i];
           const d = Math.hypot(fl.x - s.x, fl.y - s.y);
@@ -671,8 +1002,25 @@ export class AquariumScene {
           const maxY = topY + sp.depthPref[1] * usableH;
           s.targetX = 46 + Math.random() * Math.max(60, this.width - 92);
           s.targetY = minY + Math.random() * Math.max(20, maxY - minY);
-          s.wanderTimer = 2.6 + Math.random() * 3.8;
+          if (s.trait === 'shy' && Math.random() < 0.6) {
+            const shelters = save.activeDecor
+              .map((id) => DECOR_MAP[id])
+              .filter((d): d is DecorDef => !!d && SHELTER_KINDS.has(d.kind));
+            if (shelters.length > 0) {
+              const sh = shelters[Math.floor(Math.random() * shelters.length)];
+              const sx = this.decorPx(sh, save);
+              s.targetX = Math.min(this.width - 46, Math.max(46, sx + (Math.random() - 0.5) * 56));
+              s.targetY = Math.min(sandTop - 34, Math.max(minY, sandTop - 40 - Math.random() * 52));
+            }
+          }
+          s.wanderTimer = (2.6 + Math.random() * 3.8) * (s.trait === 'chill' ? 1.45 : 1);
         }
+      }
+
+      // Curious fish drift toward the most recent tap
+      if (!seekingFood && s.trait === 'curious' && this.interestTimer > 0) {
+        targetX = Math.min(this.width - 46, Math.max(46, s.targetX * 0.45 + this.lastTapX * 0.55));
+        targetY = Math.min(sandTop - 40, Math.max(topY, s.targetY * 0.45 + this.lastTapY * 0.55));
       }
 
       // Gentle steering (hungry fish move slightly slower)
@@ -680,9 +1028,13 @@ export class AquariumScene {
       const dy = targetY - s.y;
       const dist = Math.hypot(dx, dy) || 1;
       const speedMult = isHungry ? 0.72 : 1;
-      const maxSpeed = (seekingFood ? 88 : 42) * sp.speed * speedMult;
+      const traitSpeed =
+        s.trait === 'playful' ? 1.08 : s.trait === 'shy' ? 0.92 : s.trait === 'chill' ? 0.84 : 1;
+      const maxSpeed = seekingFood
+        ? 88 * sp.speed * speedMult * (s.trait === 'curious' ? 1.12 : 1)
+        : 42 * sp.speed * speedMult * traitSpeed;
       const desiredVx = (dx / dist) * maxSpeed;
-      const desiredVy = (dy / dist) * maxSpeed * (seekingFood ? 1 : 0.65);
+      const desiredVy = (dy / dist) * maxSpeed * (seekingFood ? 1 : s.trait === 'chill' ? 0.45 : 0.65);
 
       const steer = seekingFood ? 5.2 : 1.9;
       s.vx += (desiredVx - s.vx) * Math.min(1, steer * dt);
@@ -698,6 +1050,11 @@ export class AquariumScene {
           const push = ((46 - od) / 46) * 28;
           s.vx += (ox / od) * push * dt;
           s.vy += (oy / od) * push * dt;
+        } else if (s.trait === 'playful' && od > 50 && od < 165) {
+          const k = o.speciesId === s.speciesId || o.trait === 'playful' ? 2 : 1;
+          const pull = 7 * k;
+          s.vx -= (ox / od) * pull * dt;
+          s.vy -= (oy / od) * pull * dt;
         }
       }
 
@@ -773,6 +1130,8 @@ export class AquariumScene {
       }
     }
 
+    this.updateCompanions(dt, save);
+
     // Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
@@ -798,6 +1157,115 @@ export class AquariumScene {
         pt.vy *= 0.94;
         pt.alpha = pt.life / pt.maxLife;
       }
+    }
+  }
+
+  private updateCompanions(dt: number, save: SaveState): void {
+    const active = save.activeCompanions ?? [];
+    const w = this.width;
+    const sandTop = this.sandY();
+
+    this.crabHopTimer = Math.max(0, this.crabHopTimer - dt);
+    this.shrimpHopTimer = Math.max(0, this.shrimpHopTimer - dt);
+    this.starfishHappyTimer = Math.max(0, this.starfishHappyTimer - dt);
+    this.whale.happyTimer = Math.max(0, this.whale.happyTimer - dt);
+
+    if (active.includes('hermit_crab')) {
+      const interval = getAutoCollectIntervalSec(active) ?? 4.5;
+      let oldest: PearlOrb | null = null;
+      for (const p of this.pearls) {
+        if (p.life >= 2.2 && (!oldest || p.life > oldest.life)) oldest = p;
+      }
+      const cx = this.crabX * w;
+      if (oldest) {
+        const dx = oldest.x - cx;
+        if (Math.abs(dx) > 6) {
+          this.crabFacing = dx >= 0 ? 1 : -1;
+          this.crabX += (this.crabFacing * 34 * dt) / w;
+          this.crabWalkPhase += dt * 9;
+        }
+      } else {
+        this.crabX += (this.crabFacing * 16 * dt) / w;
+        this.crabWalkPhase += dt * 6;
+      }
+      if (this.crabX < 0.12) {
+        this.crabX = 0.12;
+        this.crabFacing = 1;
+      } else if (this.crabX > 0.88) {
+        this.crabX = 0.88;
+        this.crabFacing = -1;
+      }
+      this.crabCollectTimer -= dt;
+      if (this.crabCollectTimer <= 0 && oldest) {
+        const near = Math.abs(oldest.x - this.crabX * w) <= 95;
+        if (near || this.crabCollectTimer <= -1.5) {
+          const p = oldest;
+          this.pearls = this.pearls.filter((o) => o !== p);
+          this.spawnSparkles(p.x, p.y, p.golden ? '#ffe37a' : '#d6faff', 6);
+          this.particles.push({
+            x: p.x, y: p.y, vx: 0, vy: 0, size: 8, color: '#ffb88c', alpha: 0.7,
+            life: 0.45, maxLife: 0.45, kind: 'ripple'
+          });
+          this.spawnText(p.x, p.y - 10, `+${p.value} \u{1F980}`, '#ffd9b8');
+          this.callbacks.onPendingChanged(this.getPendingPearls());
+          (this.callbacks.onCompanionCollectPearl ?? this.callbacks.onCollectPearl)(p.value);
+          audio.playPearl(1);
+          this.crabHopTimer = 0.45;
+          this.crabCollectTimer = interval;
+        }
+      } else if (!oldest && this.crabCollectTimer < 0) {
+        this.crabCollectTimer = 0;
+      }
+    }
+
+    if (active.includes('cleaner_shrimp')) {
+      this.shrimpPhase += dt * 5;
+      this.shrimpX += (this.shrimpFacing * 20 * dt) / w;
+      if (this.shrimpX < 0.14) {
+        this.shrimpX = 0.14;
+        this.shrimpFacing = 1;
+      } else if (this.shrimpX > 0.86) {
+        this.shrimpX = 0.86;
+        this.shrimpFacing = -1;
+      }
+      this.shrimpSparkleTimer -= dt;
+      if (this.shrimpSparkleTimer <= 0) {
+        this.shrimpSparkleTimer = 1.8 + Math.random() * 1.6;
+        this.spawnSparkles(this.shrimpX * w, sandTop + 4, '#9cffd8', 2);
+      }
+    }
+
+    if (active.includes('whale_calf')) {
+      const wh = this.whale;
+      if (!wh.active) {
+        wh.cooldown -= dt;
+        if (wh.cooldown <= 0) {
+          wh.active = true;
+          wh.dir = Math.random() < 0.5 ? 1 : -1;
+          wh.x = wh.dir === 1 ? -120 : w + 120;
+          wh.y = 0.22 + Math.random() * 0.14;
+          wh.phase = 0;
+        }
+      } else {
+        wh.x += wh.dir * 26 * dt;
+        wh.phase += dt * 2.2;
+        this.whaleBubbleTimer -= dt;
+        if (this.whaleBubbleTimer <= 0) {
+          this.whaleBubbleTimer = 1.4 + Math.random() * 1.6;
+          this.particles.push({
+            x: wh.x + wh.dir * 36, y: wh.y * this.height - 14, vx: 0, vy: -26,
+            size: 3 + Math.random() * 3, color: '#e8ffff', alpha: 0.6,
+            life: 2.2, maxLife: 2.2, kind: 'bubble'
+          });
+        }
+        if ((wh.dir === 1 && wh.x > w + 140) || (wh.dir === -1 && wh.x < -140)) {
+          wh.active = false;
+          wh.cooldown = 22 + Math.random() * 16;
+        }
+      }
+    } else if (this.whale.active || this.whale.cooldown !== 3.5) {
+      this.whale.active = false;
+      this.whale.cooldown = 3.5;
     }
   }
 
@@ -866,6 +1334,7 @@ export class AquariumScene {
   }
 
   render(ctx: CanvasRenderingContext2D, save: SaveState): void {
+    this.lastSave = save;
     const w = this.width;
     const h = this.height;
     const sandTop = this.sandY();
@@ -913,6 +1382,10 @@ export class AquariumScene {
     ctx.fill();
     ctx.restore();
 
+    // 3b. Dynamic ocean weather overlay (subtle backdrop/surface layer)
+    const weatherId: WeatherId = this.weatherOverride ?? getOceanWeather().id;
+    this.drawWeatherOverlay(ctx, weatherId, sandTop);
+
     // 4. Distant soft reef silhouettes
     ctx.save();
     ctx.fillStyle = 'rgba(6, 36, 56, 0.22)';
@@ -926,6 +1399,11 @@ export class AquariumScene {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+
+    // 4b. Whale calf drifting in the deep backdrop
+    if ((save.activeCompanions ?? []).includes('whale_calf') && this.whale.active) {
+      this.drawWhaleCalf(ctx);
+    }
 
     // 5. Drifting plankton motes
     ctx.save();
@@ -944,7 +1422,7 @@ export class AquariumScene {
 
     // 6. Back decor
     for (const d of activeDefs) {
-      if (d.layer === 'back') this.drawDecor(ctx, d, sandTop);
+      if (d.layer === 'back') this.drawDecor(ctx, d, sandTop, save);
     }
 
     // 7. Ambient rising bubbles
@@ -986,7 +1464,15 @@ export class AquariumScene {
 
     // 9. Mid decor
     for (const d of activeDefs) {
-      if (d.layer === 'mid') this.drawDecor(ctx, d, sandTop);
+      if (d.layer === 'mid') this.drawDecor(ctx, d, sandTop, save);
+    }
+
+    // 9b. Sandbed critters
+    {
+      const act = save.activeCompanions ?? [];
+      if (act.includes('sun_starfish')) this.drawStarfish(ctx);
+      if (act.includes('cleaner_shrimp')) this.drawShrimp(ctx);
+      if (act.includes('hermit_crab')) this.drawHermitCrab(ctx);
     }
 
     // 10. Food flakes
@@ -1133,7 +1619,12 @@ export class AquariumScene {
 
     // 13. Front decor
     for (const d of activeDefs) {
-      if (d.layer === 'front') this.drawDecor(ctx, d, sandTop);
+      if (d.layer === 'front') this.drawDecor(ctx, d, sandTop, save);
+    }
+
+    // 13b. Arrange mode outlines
+    if (this.arrangeMode) {
+      for (const d of activeDefs) this.drawArrangeOutline(ctx, d, sandTop, save);
     }
 
     // 14. Effects & particles
@@ -1147,15 +1638,461 @@ export class AquariumScene {
     ctx.fillRect(0, 0, w, h);
   }
 
-  private drawDecor(ctx: CanvasRenderingContext2D, d: DecorDef, sandTop: number): void {
-    const x = d.defaultX * this.width;
+  private drawWeatherOverlay(ctx: CanvasRenderingContext2D, weatherId: WeatherId, sandTop: number): void {
+    const w = this.width;
+    const t = this.time;
+    ctx.save();
+
+    if (weatherId === 'sunburst') {
+      // Warm golden sunbeam accent glow near top surface
+      const topGlow = ctx.createLinearGradient(0, 0, 0, Math.min(sandTop * 0.55, 220));
+      topGlow.addColorStop(0, 'rgba(255, 232, 150, 0.08)');
+      topGlow.addColorStop(0.55, 'rgba(255, 224, 130, 0.04)');
+      topGlow.addColorStop(1, 'rgba(255, 224, 130, 0)');
+      ctx.fillStyle = topGlow;
+      ctx.fillRect(0, 0, w, Math.min(sandTop * 0.55, 220));
+
+      // Drifting golden shimmer motes near the surface
+      for (let i = 0; i < 14; i++) {
+        const seed = i * 1.73;
+        const x = ((i * 0.077 + t * (0.012 + (i % 3) * 0.004)) % 1) * w;
+        const y = 24 + ((i * 19) % 110) + Math.sin(t * 1.4 + seed) * 6;
+        const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 2.6 + seed * 2));
+        const r = 1.4 + (i % 3) * 0.7;
+        ctx.fillStyle = `rgba(255, 240, 172, ${(0.22 + pulse * 0.32).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (weatherId === 'reef_drizzle') {
+      // Fine slanted translucent rain streaks near top surface (y: 0..64)
+      ctx.strokeStyle = 'rgba(215, 244, 255, 0.28)';
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 18; i++) {
+        const cycle = (t * (1.7 + (i % 4) * 0.28) + i * 0.37) % 1;
+        const sx = ((i * 0.061 + 0.03) % 1) * w;
+        const sy = cycle * 54;
+        const len = 10 + (i % 3) * 4;
+        ctx.globalAlpha = 0.16 + (1 - cycle) * 0.24;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx - len * 0.28, Math.min(64, sy + len));
+        ctx.stroke();
+      }
+
+      // Soft expanding concentric surface ripples along waterline (y ≈ 16..28)
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 6; i++) {
+        const phase = (t * 0.65 + i * 0.43) % 1;
+        const rx = w * (0.1 + ((i * 0.165) % 0.82));
+        const ry = 17 + (i % 3) * 4.5;
+        const radX = 6 + phase * 22;
+        const radY = 1.8 + phase * 5.2;
+        ctx.strokeStyle = `rgba(225, 248, 255, ${((1 - phase) * 0.34).toFixed(3)})`;
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.ellipse(rx, ry, radX, radY, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (weatherId === 'biolum_fog') {
+      // 3 gently drifting translucent teal/lavender mist bands across upper-mid water
+      const bands = [
+        { yFrac: 0.22, color: 'rgba(110, 238, 224, 0.09)', speed: 0.22, amp: 14, h: 48 },
+        { yFrac: 0.38, color: 'rgba(178, 146, 255, 0.085)', speed: -0.18, amp: 18, h: 56 },
+        { yFrac: 0.54, color: 'rgba(104, 226, 232, 0.075)', speed: 0.15, amp: 12, h: 44 }
+      ];
+      for (let b = 0; b < bands.length; b++) {
+        const band = bands[b];
+        const baseY = sandTop * band.yFrac + Math.sin(t * 0.55 + b * 2.1) * 8;
+        const drift = Math.sin(t * band.speed + b * 1.4) * 28;
+        const g = ctx.createLinearGradient(0, baseY - band.h * 0.6, 0, baseY + band.h * 0.6);
+        g.addColorStop(0, 'rgba(120, 235, 230, 0)');
+        g.addColorStop(0.5, band.color);
+        g.addColorStop(1, 'rgba(165, 145, 255, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(0, baseY - band.h * 0.5);
+        for (let x = 0; x <= w; x += 28) {
+          const wy = baseY - band.h * 0.35 + Math.sin((x + drift) * 0.014 + t * 0.7 + b) * band.amp;
+          ctx.lineTo(x, wy);
+        }
+        ctx.lineTo(w, baseY + band.h * 0.6);
+        ctx.lineTo(0, baseY + band.h * 0.6);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Softly pulsing bioluminescent spore motes
+      for (let i = 0; i < 16; i++) {
+        const seed = i * 2.13;
+        const x = ((i * 0.067 + Math.sin(t * 0.25 + seed) * 0.04 + 1) % 1) * w;
+        const y = sandTop * (0.14 + ((i * 0.19) % 0.62)) + Math.cos(t * 0.65 + seed) * 10;
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + seed);
+        const col = i % 2 === 0 ? '130, 252, 232' : '202, 168, 255';
+        const r = 1.6 + pulse * 1.6;
+        ctx.fillStyle = `rgba(${col}, ${(0.18 + pulse * 0.34).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (weatherId === 'spring_tide') {
+      // 3 translucent sweeping current ribbons drifting smoothly left-to-right across mid-water
+      for (let i = 0; i < 3; i++) {
+        const baseY = sandTop * (0.28 + i * 0.2);
+        const ribbonW = w * 0.72;
+        const offset = ((t * (48 + i * 14) + i * w * 0.42) % (w + ribbonW)) - ribbonW * 0.5;
+        const grad = ctx.createLinearGradient(offset - ribbonW * 0.5, baseY, offset + ribbonW * 0.5, baseY);
+        grad.addColorStop(0, 'rgba(170, 244, 255, 0)');
+        grad.addColorStop(0.35, 'rgba(170, 244, 255, 0.14)');
+        grad.addColorStop(0.65, 'rgba(214, 252, 255, 0.18)');
+        grad.addColorStop(1, 'rgba(170, 244, 255, 0)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 4.5 - i * 0.7;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        const startX = offset - ribbonW * 0.5;
+        const endX = offset + ribbonW * 0.5;
+        for (let x = startX; x <= endX; x += 18) {
+          const wy = baseY + Math.sin(x * 0.022 - t * 2.4 + i * 1.8) * (7 + i * 2);
+          if (x === startX) ctx.moveTo(x, wy);
+          else ctx.lineTo(x, wy);
+        }
+        ctx.stroke();
+      }
+    } else if (weatherId === 'starfall') {
+      // Slow slanted golden-cyan stardust streaks fading softly downward
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const cycle = (t * (0.34 + (i % 3) * 0.09) + i * 0.29) % 1;
+        const sx = w * (0.14 + ((i * 0.19) % 0.78)) - cycle * 38;
+        const sy = 10 + cycle * Math.min(sandTop * 0.46, 175);
+        const alpha = Math.sin(cycle * Math.PI) * 0.44;
+        const grad = ctx.createLinearGradient(sx + 20, sy - 26, sx, sy);
+        grad.addColorStop(0, 'rgba(148, 242, 255, 0)');
+        grad.addColorStop(0.6, `rgba(172, 246, 255, ${(alpha * 0.65).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(255, 242, 176, ${alpha.toFixed(3)})`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(sx + 20, sy - 26);
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+      }
+
+      // Twinkling 4-point star sparkles near upper water surface
+      for (let i = 0; i < 12; i++) {
+        const seed = i * 1.91;
+        const sx = w * (0.07 + ((i * 0.083) % 0.88)) + Math.sin(t * 0.4 + seed) * 5;
+        const sy = 20 + ((i * 23) % 108);
+        const twinkle = 0.2 + 0.8 * Math.pow(0.5 + 0.5 * Math.sin(t * 2.8 + seed * 2.1), 2);
+        const sz = 2.6 + (i % 3) * 1.3;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.fillStyle = i % 2 === 0
+          ? `rgba(255, 244, 186, ${(0.22 + twinkle * 0.52).toFixed(3)})`
+          : `rgba(174, 246, 255, ${(0.22 + twinkle * 0.48).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(0, -sz);
+        ctx.lineTo(sz * 0.24, -sz * 0.24);
+        ctx.lineTo(sz, 0);
+        ctx.lineTo(sz * 0.24, sz * 0.24);
+        ctx.lineTo(0, sz);
+        ctx.lineTo(-sz * 0.24, sz * 0.24);
+        ctx.lineTo(-sz, 0);
+        ctx.lineTo(-sz * 0.24, -sz * 0.24);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawArrangeOutline(ctx: CanvasRenderingContext2D, d: DecorDef, sandTop: number, save: SaveState): void {
+    const x = this.decorPx(d, save);
+    const selected = this.selectedDecorId === d.id;
+    const halfW = Math.max(34, 42 * d.scale);
+    const hgt = 105 * d.scale;
+    const top = sandTop - hgt;
+    ctx.save();
+    ctx.lineWidth = selected ? 2.4 : 1.4;
+    ctx.setLineDash(selected ? [7, 4] : [4, 5]);
+    ctx.strokeStyle = selected ? '#ffd466' : 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.roundRect(x - halfW, top, halfW * 2, hgt + 22, 12);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // drag handle pill (never mirrored)
+    const pw = 54;
+    const ph = 18;
+    const py = sandTop + 30;
+    ctx.fillStyle = selected ? 'rgba(255,212,102,0.95)' : 'rgba(10,40,60,0.7)';
+    ctx.beginPath();
+    ctx.roundRect(x - pw / 2, py, pw, ph, ph / 2);
+    ctx.fill();
+    ctx.strokeStyle = selected ? '#fff3c4' : 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = selected ? '#4a3200' : '#ffffff';
+    ctx.font = '700 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('< \u22ef >', x, py + ph / 2 + 0.5);
+    ctx.restore();
+  }
+
+  private drawWhaleCalf(ctx: CanvasRenderingContext2D): void {
+    const wh = this.whale;
+    const y = wh.y * this.height + Math.sin(wh.phase) * 8;
+    const happy = Math.min(1, wh.happyTimer);
+    ctx.save();
+    ctx.translate(wh.x, y);
+    ctx.scale(wh.dir, 1);
+    ctx.globalAlpha = 0.5 + happy * 0.2;
+    const glow = ctx.createRadialGradient(0, 0, 10, 0, 0, 120);
+    glow.addColorStop(0, 'rgba(160,240,255,0.3)');
+    glow.addColorStop(1, 'rgba(160,240,255,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 120, 0, Math.PI * 2);
+    ctx.fill();
+    const wave = Math.sin(wh.phase * 1.6);
+    const body = ctx.createLinearGradient(0, -34, 0, 34);
+    body.addColorStop(0, 'rgba(120,200,255,0.85)');
+    body.addColorStop(1, 'rgba(90,230,235,0.7)');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.moveTo(62, 2);
+    ctx.bezierCurveTo(60, -30, 20, -38, -20, -26);
+    ctx.bezierCurveTo(-46, -18, -62, -6 + wave * 6, -80, -14 + wave * 18);
+    ctx.lineTo(-94, -34 + wave * 20);
+    ctx.quadraticCurveTo(-88, -10 + wave * 14, -84, 0 + wave * 10);
+    ctx.quadraticCurveTo(-88, 12 + wave * 14, -94, 30 + wave * 20);
+    ctx.lineTo(-80, 8 + wave * 12);
+    ctx.bezierCurveTo(-60, 14, -40, 28, -10, 32);
+    ctx.bezierCurveTo(30, 36, 60, 28, 62, 2);
+    ctx.closePath();
+    ctx.fill();
+    // belly
+    ctx.fillStyle = 'rgba(230,255,255,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(10, 18, 44, 11, 0.05, 0, Math.PI * 2);
+    ctx.fill();
+    // pectoral fin
+    ctx.fillStyle = 'rgba(110,190,240,0.8)';
+    ctx.beginPath();
+    ctx.moveTo(14, 12);
+    ctx.quadraticCurveTo(0, 40 + wave * 4, -22, 44 + wave * 6);
+    ctx.quadraticCurveTo(-8, 26, 4, 10);
+    ctx.closePath();
+    ctx.fill();
+    // rim highlight
+    ctx.strokeStyle = 'rgba(230,255,255,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-18, -26);
+    ctx.bezierCurveTo(20, -38, 58, -30, 62, 0);
+    ctx.stroke();
+    // eye
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = '#0a2a44';
+    ctx.beginPath();
+    ctx.arc(40, 0, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(41, -1, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawStarfish(ctx: CanvasRenderingContext2D): void {
+    const x = this.starfishX * this.width;
+    const y = this.companionY('sun_starfish');
+    const breathe = 1 + Math.sin(this.time * 1.8) * 0.04 + this.starfishHappyTimer * 0.06;
+    ctx.save();
+    ctx.translate(x, y);
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 38);
+    glow.addColorStop(0, `rgba(255,230,140,${0.45 + Math.sin(this.time * 1.8) * 0.12})`);
+    glow.addColorStop(1, 'rgba(255,230,140,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.scale(breathe, breathe * 0.62);
+    ctx.rotate(-0.15);
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const r = i % 2 === 0 ? 20 : 8;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#ffe08a';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.fillStyle = '#ff8f3a';
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 11, Math.sin(a) * 11, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    // occasional glint
+    const gl = Math.max(0, Math.sin(this.time * 0.9));
+    if (gl > 0.92 || this.starfishHappyTimer > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#fff1a8';
+      ctx.lineWidth = 1.6;
+      const gx = x + 10;
+      const gy = y - 10;
+      ctx.beginPath();
+      ctx.moveTo(gx - 5, gy);
+      ctx.lineTo(gx + 5, gy);
+      ctx.moveTo(gx, gy - 5);
+      ctx.lineTo(gx, gy + 5);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawShrimp(ctx: CanvasRenderingContext2D): void {
+    const x = this.shrimpX * this.width;
+    const y = this.companionY('cleaner_shrimp');
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(this.shrimpFacing, 1);
+    const legSwing = Math.sin(this.shrimpPhase * 2) * 2;
+    // body
+    ctx.fillStyle = '#ff7a6b';
+    ctx.beginPath();
+    ctx.moveTo(12, -2);
+    ctx.bezierCurveTo(10, -14, -6, -16, -12, -8);
+    ctx.quadraticCurveTo(-16, -2, -13, 4);
+    ctx.quadraticCurveTo(-6, 0, 2, 2);
+    ctx.quadraticCurveTo(10, 4, 12, -2);
+    ctx.fill();
+    // white stripe
+    ctx.strokeStyle = '#fff4ee';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-8, -9);
+    ctx.quadraticCurveTo(0, -12, 8, -7);
+    ctx.stroke();
+    // tail fan
+    ctx.fillStyle = '#ff9a8a';
+    ctx.beginPath();
+    ctx.moveTo(-12, 0);
+    ctx.lineTo(-20, -5);
+    ctx.lineTo(-19, 4);
+    ctx.closePath();
+    ctx.fill();
+    // antennae
+    ctx.strokeStyle = '#ffd0c4';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(11, -3);
+    ctx.quadraticCurveTo(22, -14, 30, -8 + legSwing * 0.5);
+    ctx.moveTo(11, -2);
+    ctx.quadraticCurveTo(24, -6, 31, -1);
+    ctx.stroke();
+    // legs
+    ctx.strokeStyle = '#ff9a8a';
+    for (let i = 0; i < 4; i++) {
+      const lx = -6 + i * 4;
+      ctx.beginPath();
+      ctx.moveTo(lx, 2);
+      ctx.lineTo(lx + (i % 2 ? legSwing : -legSwing), 8);
+      ctx.stroke();
+    }
+    // eye
+    ctx.fillStyle = '#1e1e2e';
+    ctx.beginPath();
+    ctx.arc(8, -6, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawHermitCrab(ctx: CanvasRenderingContext2D): void {
+    const x = this.crabX * this.width;
+    const y = this.companionY('hermit_crab');
+    const step = Math.sin(this.crabWalkPhase) * 2;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(this.crabFacing, 1);
+    // legs
+    ctx.strokeStyle = '#e0714a';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const lx = 2 + i * 5;
+      ctx.beginPath();
+      ctx.moveTo(lx, -2);
+      ctx.lineTo(lx + 4, 5 + (i % 2 ? step : -step) * 0.5);
+      ctx.stroke();
+    }
+    // shell
+    const sg = ctx.createRadialGradient(-6, -16, 2, -4, -10, 16);
+    sg.addColorStop(0, '#fff0d6');
+    sg.addColorStop(1, '#d9a679');
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.moveTo(-14, 2);
+    ctx.bezierCurveTo(-18, -14, -4, -26, 6, -14);
+    ctx.bezierCurveTo(10, -8, 8, -2, 6, 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#b57a52';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-6, -4);
+    ctx.quadraticCurveTo(-10, -12, -2, -16);
+    ctx.quadraticCurveTo(0, -10, -3, -8);
+    ctx.stroke();
+    // body + claw
+    ctx.fillStyle = '#f08a5d';
+    ctx.beginPath();
+    ctx.ellipse(10, -1, 8, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(20, -3 + step * 0.3, 5, 3.4, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    // eye stalks
+    ctx.strokeStyle = '#f08a5d';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(12, -5);
+    ctx.lineTo(13, -10);
+    ctx.moveTo(16, -5);
+    ctx.lineTo(18, -10);
+    ctx.stroke();
+    ctx.fillStyle = '#1e1e2e';
+    ctx.beginPath();
+    ctx.arc(13, -11, 1.5, 0, Math.PI * 2);
+    ctx.arc(18, -11, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawDecor(ctx: CanvasRenderingContext2D, d: DecorDef, sandTop: number, save: SaveState): void {
+    const x = this.decorPx(d, save);
+    const flipped = this.decorFlipped(d, save);
     const y = sandTop + (d.layer === 'front' ? 14 : d.layer === 'mid' ? 4 : -4);
     const s = d.scale;
     const sway = Math.sin(this.time * 1.45 + d.defaultX * 8) * 10;
 
     ctx.save();
     ctx.translate(x, y);
-    ctx.scale(s, s);
+    ctx.scale(flipped ? -s : s, s);
 
     if (d.glowColor) {
       const gg = ctx.createRadialGradient(0, -34, 4, 0, -34, 72);

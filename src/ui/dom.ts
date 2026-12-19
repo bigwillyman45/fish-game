@@ -1,9 +1,12 @@
 import {
   ABILITIES,
   HUNGRY_THRESHOLD,
+  MAX_BAIT_STOCK,
+  MAX_FOOD_STOCK,
   fishNeedsReleaseConfirm,
   getBondInfo,
   DECOR_ITEMS,
+  DECOR_MAP,
   GEAR_TIER_META,
   MAX_PLAYER_LEVEL,
   RARITY_META,
@@ -11,6 +14,7 @@ import {
   SPECIES_MAP,
   SUPPLIES,
   THEMES,
+  THEME_MAP,
   UPGRADES,
   ZONES,
   ZONE_MAP,
@@ -26,7 +30,7 @@ import {
 import { ACHIEVEMENTS, TITLES, getZoneBonusPct } from '../data/achievements';
 import {
   BOBBER_LIST, DERBY_CASTS, DERBY_TIERS, JUNK_ITEMS, JUNK_MAP, LURE_LIST, LURE_MAP, RARE_SPECIES, SKILL_RANKS,
-  ensureDerbyWeek, getBaseEffectiveSkill, getDailyQuest, getDerbyTierDef, getEquippedLureDef,
+  ensureDerbyWeek, getBaseEffectiveSkill, getDailyQuest, getDateKey, getDerbyTierDef, getEquippedLureDef,
   getRodSkillBonus, getTrainSkillState, isDailyComplete
 } from '../data/fishing';
 import {
@@ -45,21 +49,33 @@ import {
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
 } from '../data/hatchery';
 import {
-  FESTIVALS, FESTIVAL_MAP, FESTIVAL_SPECIES_MAP, MOON_MAP, MUSEUM_MILESTONES,
-  canClaimMuseumMilestone, describeMoon, formatMasteryStars, getDonatePearls, getMoonPhase, getWeekFestival
+  FESTIVALS, FESTIVAL_MAP, FESTIVAL_SPECIES_MAP, MOON_MAP, MUSEUM_MILESTONES, WEATHER_MAP,
+  canClaimMuseumMilestone, describeMoon, describeWeather, formatMasteryStars, getDonatePearls,
+  getFestivalStallOffers, getMoonPhase, getOceanWeather, getWeekFestival
 } from '../data/ocean';
+import {
+  EXPEDITION_ROUTES, EXPEDITION_ROUTE_MAP, MAX_EXPEDITIONS,
+  getAvailableExpeditionFish, hasBiomeAffinity, isExpeditionReady, isFishOnExpedition
+} from '../data/expeditions';
+import { COMPANIONS, TRAIT_MAP, getFishTrait } from '../data/companions';
+import { TANKS, TANK_MAP, getAllOwnedFish, getTankWingSnapshot } from '../data/tanks';
 import { getFishThumbnail } from '../render/fishRenderer';
+import { PHOTO_FRAMES, composeTankPhoto, formatPhotoCaption } from '../render/photoStudio';
 import type {
   ActiveSheet,
   BobberId,
+  CompanionId,
   DiveResult,
+  ExpeditionRouteId,
   FishInstance,
   FishSpecies,
   HudSnapshot,
   LureId,
+  PhotoFrameId,
   SaveState,
   ShopTab,
   SupplyId,
+  TankId,
   UpgradeId,
   ZoneId
 } from '../types';
@@ -77,6 +93,10 @@ export interface UIActions {
   onClaimDaily: () => void;
   onClaimOrder: (orderId: string) => void;
   onRerollOrder: (orderId: string) => void;
+  onBuyFestivalOffer: (offerId: string) => void;
+  onStartExpedition: (routeId: ExpeditionRouteId, fishUid: string) => void;
+  onClaimExpedition: (expId: string) => void;
+  onCancelExpedition: (expId: string) => void;
   onEnterDerby: () => void;
   onClaimDerby: () => void;
   onEquipTitle: (id: string | null) => void;
@@ -109,6 +129,15 @@ export interface UIActions {
   onReleaseFish: (uid: string) => void;
   onResetSave: () => void;
   onClearSelectedFish: () => void;
+  onBuyOrToggleCompanion: (id: CompanionId) => void;
+  onSwitchTank: (id: TankId) => void;
+  onUnlockTank: (id: TankId) => void;
+  onMoveFishToWing: (uid: string, targetId: TankId) => void;
+  onToggleArrangeMode: (force?: boolean) => void;
+  onFlipSelectedDecor: () => void;
+  onResetDecorLayout: () => void;
+  onPhotoSaved: () => void;
+  onPhotoModeChanged: (enabled: boolean) => void;
 }
 
 const ICONS = {
@@ -157,13 +186,18 @@ export class GameUI {
   private renderedHoldBase = '';
   private lastArgs?: Parameters<GameUI['render']>;
   private photoMode = false;
+  private photoFrame: PhotoFrameId = 'none';
+  private photoStamp = true;
   private confirmReleaseUid: string | null = null;
   private drafts = new Map<string, string>();
   private collectPillEl: HTMLButtonElement | null = null;
   private hungerRefs = new Map<string, { bar: HTMLElement; label: HTMLElement }>();
   private confirmReset = false;
+  private expRouteId: ExpeditionRouteId = 'reef_patrol';
+  private expFishUid = '';
 
   // Live aquarium DOM refs (updated without thrashing)
+  private pearlCountEl: HTMLElement | null = null;
   private staminaRegenEl: HTMLElement | null = null;
   private forageLabelEl: HTMLElement | null = null;
   private forageBtnEl: HTMLButtonElement | null = null;
@@ -305,6 +339,7 @@ export class GameUI {
   }
 
   private updateLiveAquariumTimers(hud: HudSnapshot): void {
+    if (this.pearlCountEl) this.pearlCountEl.textContent = String(hud.pearls);
     const collect = this.collectPillEl?.lastChild;
     if (collect) collect.textContent = ` Collect +${hud.pendingPearls}`;
     if (this.staminaRegenEl) {
@@ -325,6 +360,7 @@ export class GameUI {
   private clearLiveRefs(): void {
     this.collectPillEl = null;
     this.hungerRefs.clear();
+    this.pearlCountEl = null;
     this.staminaRegenEl = null;
     this.forageLabelEl = null;
     this.forageBtnEl = null;
@@ -371,7 +407,6 @@ export class GameUI {
     // hunger count, egg timer and visitor request status.
     const stableKey = JSON.stringify({
       m: hud.mode,
-      p: hud.pearls,
       lv: hud.level,
       xp: hud.xp,
       b: hud.bait,
@@ -381,13 +416,25 @@ export class GameUI {
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
       mu: hud.muted,
-      photo: this.photoMode,
+      photoStudio: [this.photoMode, this.photoFrame, this.photoStamp],
+      companions: [save.ownedCompanions, save.activeCompanions],
+      tanks: [
+        save.activeTankId,
+        save.unlockedTanks,
+        Object.entries(save.tankWings).map(([id, w]) => [id, w?.fish.length ?? 0, w?.activeTheme])
+      ],
+      arrange: [hud.arrangeMode, hud.selectedDecorId, save.decorLayout],
       daily: save.daily,
       orders: [save.orders, save.stats.ordersCompleted, hud.claimableOrders],
       derby: save.derby,
       ocean: [
         hud.moonPhase, hud.festivalId, save.festivalCatches,
         activeSheet === 'guide' || activeSheet === 'shop' ? [save.museumFame, save.museumClaimed, save.museumDonated] : null
+      ],
+      drop6: [
+        save.festivalTokens,
+        (save.expeditions ?? []).map((e) => [e.id, e.routeId, e.fishUid, e.endsAt]),
+        activeSheet === 'roster' ? this.expRouteId : null
       ],
       skill: [save.anglerSkill, save.skillRank, hud.titleName],
       gear: [save.lures, save.selectedLure, save.ownedBobbers, save.equippedBobber],
@@ -422,7 +469,7 @@ export class GameUI {
         save.visitor?.dateKey, save.visitor?.claimed
       ] : null,
       roster: activeSheet === 'roster'
-        ? [...save.tankFish, ...save.storedFish].map(f => [f.uid, f.nickname, f.xp, f.morph, f.dyeId, f.accessoryId])
+        ? getAllOwnedFish(save).map(f => [f.uid, f.nickname, f.xp, f.morph, f.dyeId, f.accessoryId, f.trait])
         : undefined,
 
       lr: lastResult
@@ -431,12 +478,15 @@ export class GameUI {
     });
 
     const liveKey = JSON.stringify({
+      p: activeSheet ? hud.pearls : undefined,
       st: hud.stamina,
       fr: hud.forageCooldownSec <= 0,
       hfc: hud.hungryFishCount,
       eggReady: activeSheet === 'roster' && !!save.breeding && Date.now() >= save.breeding.readyAt,
       eligible: activeSheet === 'roster' ? eligibleParents(save, Date.now()).length : 0,
-      visitorMet: activeSheet === 'roster' ? isVisitorRequestMet(save) : false
+      visitorMet: activeSheet === 'roster' ? isVisitorRequestMet(save) : false,
+      weather: hud.weatherId,
+      readyExp: hud.readyExpeditions
     });
 
     // Background ticks must never cancel a pending sale/donate confirmation or steal
@@ -461,6 +511,7 @@ export class GameUI {
     if (key === this.lastHudKey) {
       this.renderedHoldBase = holdBase;
       if (activeSheet === 'roster' && save.breeding) this.updateEggTimer(this.root, save.breeding);
+      if (activeSheet === 'roster' && (save.expeditions ?? []).length > 0) this.updateExpeditionTimers(this.root, save);
       if (hud.mode === 'aquarium') {
         this.updateLiveAquariumTimers(hud);
         this.updateHunger(save);
@@ -475,12 +526,72 @@ export class GameUI {
     this.clearLiveRefs();
     this.root.classList.toggle('photo-mode', this.photoMode);
     if (this.photoMode) {
-      this.root.innerHTML = `<div class="photo-bar">
-        <button type="button" class="btn btn-primary" id="btn-photo-save">Save Photo</button>
-        <button type="button" class="btn btn-ghost" id="btn-photo-exit">Exit</button>
-      </div>`;
-      this.root.querySelector('#btn-photo-save')?.addEventListener('click', () => this.savePhoto());
+      const stampInfo = {
+        wingName: hud.activeTankName,
+        themeName: THEME_MAP[save.activeTheme]?.name ?? 'Sunlit Lagoon',
+        fishCount: save.tankFish.length,
+        anglerLevel: save.level,
+        titleName: hud.titleName,
+        dateLabel: getDateKey()
+      };
+      const caption = formatPhotoCaption(stampInfo);
+      const frameBtns = PHOTO_FRAMES.map(
+        (f) =>
+          `<button type="button" class="photo-frame-pill${f.id === this.photoFrame ? ' active' : ''}" data-frame="${f.id}">${escapeHtml(f.name)}</button>`
+      ).join('');
+      this.root.innerHTML = `
+        <div class="photo-frame-overlay frame-${this.photoFrame}">
+          ${
+            this.photoStamp
+              ? `<div class="photo-stamp-preview">
+                   <div class="photo-stamp-primary">${escapeHtml(caption.primary)}</div>
+                   <div class="photo-stamp-secondary">${escapeHtml(caption.secondary)}</div>
+                 </div>`
+              : ''
+          }
+        </div>
+        <div class="photo-studio-bar">
+          <div class="photo-frame-row">${frameBtns}</div>
+          <div class="photo-bar">
+            <button type="button" class="btn btn-ghost" id="btn-photo-stamp">Stamp: ${this.photoStamp ? 'On' : 'Off'}</button>
+            <button type="button" class="btn btn-primary" id="btn-photo-save">Save Photo</button>
+            <button type="button" class="btn btn-ghost" id="btn-photo-exit">Exit</button>
+          </div>
+        </div>
+      `;
+      this.root.querySelectorAll<HTMLButtonElement>('[data-frame]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.photoFrame = btn.dataset.frame as PhotoFrameId;
+          this.refresh();
+        });
+      });
+      this.root.querySelector('#btn-photo-stamp')?.addEventListener('click', () => {
+        this.photoStamp = !this.photoStamp;
+        this.refresh();
+      });
+      this.root.querySelector('#btn-photo-save')?.addEventListener('click', () => this.savePhoto(save, hud));
       this.root.querySelector('#btn-photo-exit')?.addEventListener('click', () => this.togglePhotoMode());
+      return;
+    }
+
+    if (hud.mode === 'aquarium' && hud.arrangeMode) {
+      const selectedLabel =
+        hud.selectedDecorId && DECOR_MAP[hud.selectedDecorId]
+          ? escapeHtml(DECOR_MAP[hud.selectedDecorId].name)
+          : 'Tap decor to select';
+      const hasLayout = Object.keys(save.decorLayout).length > 0;
+      this.root.innerHTML = `
+        <div class="arrange-banner">Arrange Mode · Drag decor left or right</div>
+        <div class="arrange-bar">
+          <span class="arrange-selected">${selectedLabel}</span>
+          <button type="button" class="btn btn-ghost" id="btn-arrange-flip" ${!hud.selectedDecorId ? 'disabled' : ''}>Flip</button>
+          <button type="button" class="btn btn-ghost" id="btn-arrange-reset" ${!hasLayout ? 'disabled' : ''}>Reset</button>
+          <button type="button" class="btn btn-primary" id="btn-arrange-done">Done</button>
+        </div>
+      `;
+      this.root.querySelector('#btn-arrange-flip')?.addEventListener('click', () => this.actions.onFlipSelectedDecor());
+      this.root.querySelector('#btn-arrange-reset')?.addEventListener('click', () => this.actions.onResetDecorLayout());
+      this.root.querySelector('#btn-arrange-done')?.addEventListener('click', () => this.actions.onToggleArrangeMode(false));
       return;
     }
 
@@ -544,7 +655,8 @@ export class GameUI {
         const pop = document.createElement('div');
         pop.className = 'fish-popover';
         const puid = escapeHtml(selectedFish.uid);
-        const canSell = save.tankFish.length + save.storedFish.length > 1;
+        const canSell = getAllOwnedFish(save).length > 1;
+        const trait = TRAIT_MAP[getFishTrait(selectedFish)];
         const confirming = this.confirmReleaseUid === selectedFish.uid;
         pop.innerHTML = `
           <button type="button" class="fish-popover-close" aria-label="Close">×</button>
@@ -557,6 +669,7 @@ export class GameUI {
               ${selectedFish.nickname ? `<div class="fish-popover-meta">${escapeHtml(sp.name)}</div>` : ''}
               <div class="fish-popover-meta">
                 <span class="badge" style="color:${meta.color};background:${meta.bg};padding:1px 6px;">${meta.label}</span>
+                <span class="trait-badge">${trait.icon} ${escapeHtml(trait.label)}</span>
                 · ${Math.round(sp.baseSize * selectedFish.sizeFactor * 0.6)}cm
                 · +${sp.pearlRate}/min${isHungry ? ' · <span class="rate-dim">Hungry!</span>' : ''}
               </div>
@@ -639,7 +752,7 @@ export class GameUI {
 
   private isEditingText(): boolean {
     const el = document.activeElement;
-    return el instanceof HTMLInputElement && this.root.contains(el);
+    return (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) && this.root.contains(el);
   }
 
   /**
@@ -701,23 +814,44 @@ export class GameUI {
 
   private togglePhotoMode(): void {
     this.photoMode = !this.photoMode;
+    this.actions.onPhotoModeChanged(this.photoMode);
     this.refresh();
   }
 
-  private savePhoto(): void {
+  exitPhotoMode(): void {
+    if (!this.photoMode) return;
+    this.photoMode = false;
+    this.actions.onPhotoModeChanged(false);
+  }
+
+  private savePhoto(save: SaveState, hud: HudSnapshot): void {
     const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas');
-    if (!canvas) return this.showToast('Photo unavailable');
-    canvas.toBlob(blob => {
-      if (!blob) return this.showToast('Photo unavailable');
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = `tideglass-tank-${Date.now()}.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1500);
-      this.showToast('Photo saved!');
-    }, 'image/png');
+    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return this.showToast('Photo unavailable');
+    const stampInfo = {
+      wingName: hud.activeTankName,
+      themeName: THEME_MAP[save.activeTheme]?.name ?? 'Sunlit Lagoon',
+      fishCount: save.tankFish.length,
+      anglerLevel: save.level,
+      titleName: hud.titleName,
+      dateLabel: getDateKey()
+    };
+    try {
+      const composed = composeTankPhoto(canvas, { frame: this.photoFrame, showStamp: this.photoStamp }, stampInfo);
+      composed.toBlob((blob) => {
+        if (!blob) return this.showToast('Photo unavailable');
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = `tideglass-${save.activeTankId}-${Date.now()}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+        this.actions.onPhotoSaved();
+        this.showToast('Photo saved!');
+      }, 'image/png');
+    } catch {
+      this.showToast('Photo unavailable');
+    }
   }
 
   private renderAquariumHUD(hud: HudSnapshot, save: SaveState): void {
@@ -743,15 +877,34 @@ export class GameUI {
             <div class="level-xp-text">${isMaxLevel ? `${hud.rodTitle} · MAX` : `${hud.xp}/${hud.xpForNext} XP`}</div>
           </div>
         </div>
+        <button type="button" class="icon-btn" id="btn-arrange" aria-label="Arrange decor" title="Arrange decor" ${save.activeDecor.length === 0 ? 'disabled' : ''}>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 9l-3 3 3 3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/>
+            <path d="M9 5l3-3 3 3"/><path d="M9 19l3 3 3-3"/><line x1="12" y1="2" x2="12" y2="22"/>
+          </svg>
+        </button>
         <button type="button" class="icon-btn" id="btn-photo" aria-label="Photo mode">
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M3 7h5l2-3h4l2 3h5v13H3Z"/><circle cx="12" cy="13" r="4"/>
           </svg>
         </button>
-        <button class="icon-btn" id="btn-mute" aria-label="Toggle sound">
+        <button type="button" class="icon-btn" id="btn-mute" aria-label="Toggle sound">
           ${hud.muted ? ICONS.soundOff : ICONS.soundOn}
         </button>
       </div>
+      ${
+        save.unlockedTanks.length > 1
+          ? `<div class="hud-row wing-row">
+              ${save.unlockedTanks
+                .filter((tid) => !!TANK_MAP[tid])
+                .map((tid) => {
+                  const snap = getTankWingSnapshot(save, tid);
+                  return `<button type="button" class="wing-pill${tid === save.activeTankId ? ' active' : ''}" data-wing="${tid}">${escapeHtml(TANK_MAP[tid].shortName)} ${snap?.fish.length ?? 0}</button>`;
+                })
+                .join('')}
+            </div>`
+          : ''
+      }
       <div class="hud-row angler-row">
         <button type="button" class="skill-pill" id="btn-angler">
           ${ICONS.fish}
@@ -763,16 +916,19 @@ export class GameUI {
       </div>
       <div class="hud-row ocean-row">
         <span class="ocean-pill" id="moon-pill" title="${escapeHtml(`${MOON_MAP[hud.moonPhase].name}: ${describeMoon(MOON_MAP[hud.moonPhase])}`)}">
-          <span>${MOON_MAP[hud.moonPhase].icon}</span><span>${MOON_MAP[hud.moonPhase].name}</span>
+          <span>${MOON_MAP[hud.moonPhase].icon}</span><span>${escapeHtml(MOON_MAP[hud.moonPhase].name)}</span>
+        </span>
+        <span class="ocean-pill" id="weather-pill" title="${escapeHtml(`${WEATHER_MAP[hud.weatherId].name}: ${describeWeather(WEATHER_MAP[hud.weatherId])}`)}">
+          <span>${WEATHER_MAP[hud.weatherId].icon}</span><span>${escapeHtml(WEATHER_MAP[hud.weatherId].shortName)}</span>
         </span>
         <span class="ocean-pill" id="festival-pill" title="${escapeHtml(`${FESTIVAL_MAP[hud.festivalId].name}: ${FESTIVAL_MAP[hud.festivalId].boon}. Temporary species: ${FESTIVAL_SPECIES_MAP[FESTIVAL_MAP[hud.festivalId].speciesId].name}`)}">
-          <span>${FESTIVAL_MAP[hud.festivalId].icon}</span><span>${FESTIVAL_MAP[hud.festivalId].shortName}</span>
+          <span>${FESTIVAL_MAP[hud.festivalId].icon}</span><span>${escapeHtml(FESTIVAL_MAP[hud.festivalId].shortName)}</span>
         </span>
       </div>
       <div class="resource-row">
         <div class="res-pill" title="Pearls">
           <span class="pearl-dot res-pearl"></span>
-          <span>${hud.pearls}</span>
+          <span id="hud-pearls">${hud.pearls}</span>
         </div>
         <div class="res-pill${hud.bait <= 0 ? ' res-empty' : ''}" title="Bait Worms (1 per cast)">
           <span>🪱</span>
@@ -787,17 +943,26 @@ export class GameUI {
           <span>${hud.stamina}/${hud.maxStamina}</span>
           <span class="res-sub" id="stamina-regen" style="display:${showRegen ? 'inline' : 'none'}">${showRegen ? `+1 ${Math.ceil(hud.staminaRegenSec)}s` : ''}</span>
         </div>
-        <button class="res-pill res-btn" id="btn-roster" title="Manage fish in tank">
+        <button type="button" class="res-pill res-btn" id="btn-roster" title="Manage fish in tank">
           <span>🐟</span>
           <span>${hud.tankCount}/${hud.tankCapacity}</span>
           ${hud.hungryFishCount > 0 ? `<span class="res-hungry-dot" title="${hud.hungryFishCount} hungry"></span>` : ''}
+          ${hud.readyExpeditions > 0 ? `<span class="exp-ready-dot" title="${hud.readyExpeditions} expedition ready"></span>` : ''}
         </button>
       </div>
     `;
 
     this.root.appendChild(top);
+    this.pearlCountEl = top.querySelector('#hud-pearls');
     this.staminaRegenEl = top.querySelector('#stamina-regen');
+    top.querySelector('#btn-arrange')?.addEventListener('click', () => this.actions.onToggleArrangeMode(true));
     top.querySelector('#btn-photo')?.addEventListener('click', () => this.togglePhotoMode());
+    top.querySelectorAll<HTMLButtonElement>('[data-wing]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tid = btn.dataset.wing as TankId;
+        this.actions.onSwitchTank(tid);
+      });
+    });
     top.querySelector('#btn-angler')?.addEventListener('click', () => {
       this.actions.onSetShopTab('angler');
       this.actions.onOpenSheet('shop');
@@ -1133,6 +1298,11 @@ export class GameUI {
         .join(', ');
       lines.push(`<div class="junk-salvaged">Salvaged: ${summary}</div>`);
     }
+    if ((result.bonusTokens ?? 0) > 0) {
+      lines.push(
+        `<div class="token-pill">Reliquary bonus: +${result.bonusTokens} Festival Token${result.bonusTokens === 1 ? '' : 's'}</div>`
+      );
+    }
     if (lines.length === 0) return null;
     const el = document.createElement('div');
     el.className = 'haul-extras';
@@ -1362,6 +1532,46 @@ export class GameUI {
       card.appendChild(actions);
     }
 
+    const tokens = save.festivalTokens ?? 0;
+    this.section(body, `Festival Stall · ${fest.icon} ${fest.name} · 🎟️ ${tokens} tokens`);
+    for (const o of getFestivalStallOffers(fest.id)) {
+      const owned =
+        !o.repeatable &&
+        ((!!o.dyeId && save.ownedDyes.includes(o.dyeId)) ||
+          (!!o.accessoryId && save.ownedAccessories.includes(o.accessoryId)));
+      const isPureSupply =
+        Boolean(o.baitGain || o.foodGain) &&
+        !o.lureId &&
+        !o.pearlsGain &&
+        !o.dyeId &&
+        !o.accessoryId;
+      const stockFull =
+        isPureSupply &&
+        (!o.baitGain || save.bait >= MAX_BAIT_STOCK) &&
+        (!o.foodGain || save.food >= MAX_FOOD_STOCK);
+      const canBuy = !owned && !stockFull && tokens >= o.tokenCost;
+      const lureReqRank = o.lureId ? (LURE_MAP[o.lureId]?.requiredRank ?? 0) : 0;
+      const rankNote =
+        lureReqRank > save.skillRank
+          ? ` (Usable at ${SKILL_RANKS[lureReqRank]?.name ?? `Rank ${lureReqRank}`})`
+          : '';
+      const locked = owned || stockFull;
+      const card = document.createElement('div');
+      card.className = `card festival-stall-card${locked ? ' locked' : ''}`;
+      card.innerHTML = `
+        <div class="supply-icon">${o.icon}</div>
+        <div class="card-col">
+          <div class="card-title"><span>${escapeHtml(o.name)}</span></div>
+          <div class="card-desc">${escapeHtml(o.description + rankNote)}</div>
+        </div>
+        <button type="button" class="btn ${locked ? 'btn-ghost' : 'btn-primary'}" ${canBuy ? '' : 'disabled'}>
+          ${owned ? 'Owned' : stockFull ? 'Full' : `🎟️ ${o.tokenCost}`}
+        </button>
+      `;
+      card.querySelector('button')?.addEventListener('click', () => this.actions.onBuyFestivalOffer(o.id));
+      body.appendChild(card);
+    }
+
     const derby = ensureDerbyWeek(save.derby);
     const tier = getDerbyTierDef(derby.rewardTier);
     const status = derby.active
@@ -1430,11 +1640,13 @@ export class GameUI {
 
   private fillLivingOcean(body: HTMLElement, save: SaveState): void {
     const moon = MOON_MAP[getMoonPhase().id];
+    const weather = getOceanWeather();
     const current = FESTIVAL_MAP[getWeekFestival().id];
     this.section(body, 'Living Ocean');
-    this.entry(body, `${moon.icon} ${moon.name}`, escapeHtml(describeMoon(moon)));
-    this.entry(body, `${current.icon} ${current.name} (this week)`,
-      `${escapeHtml(current.boon)}<br>6% of hooked fish may be the week's festival species.`);
+    this.entry(body, `${moon.icon} ${escapeHtml(moon.name)}`, escapeHtml(describeMoon(moon)));
+    this.entry(body, `${weather.icon} ${escapeHtml(weather.name)}`, escapeHtml(describeWeather(weather)));
+    this.entry(body, `${current.icon} ${escapeHtml(current.name)} (this week)`,
+      `${escapeHtml(current.boon)}<br>6% of hooked fish may be the week's festival species.<br>Festival Tokens: 🎟️ ${save.festivalTokens ?? 0}`);
     for (const f of FESTIVALS) {
       const sp = FESTIVAL_SPECIES_MAP[f.speciesId];
       const n = save.festivalCatches[sp.id] ?? 0;
@@ -1680,6 +1892,52 @@ export class GameUI {
         body.appendChild(card);
       }
     } else if (shopTab === 'decor') {
+      const arrangeCard = document.createElement('div');
+      arrangeCard.className = 'card';
+      arrangeCard.innerHTML = `
+        <div class="card-col">
+          <div class="card-title"><span>Decor Layout</span></div>
+          <div class="card-desc">Drag placed decor left or right and mirror-flip pieces in ${escapeHtml(TANK_MAP[save.activeTankId]?.name ?? 'this tank')}.</div>
+        </div>
+        <button type="button" class="btn btn-ghost" id="btn-shop-arrange" ${save.activeDecor.length === 0 ? 'disabled' : ''}>Arrange</button>
+      `;
+      arrangeCard.querySelector('#btn-shop-arrange')?.addEventListener('click', () => this.actions.onToggleArrangeMode(true));
+      body.appendChild(arrangeCard);
+
+      this.section(body, 'Reef Companions');
+      for (const c of COMPANIONS) {
+        const owned = save.ownedCompanions.includes(c.id);
+        const active = save.activeCompanions.includes(c.id);
+        const levelLocked = !owned && save.level < c.requiredLevel;
+        const card = document.createElement('div');
+        card.className = `card${levelLocked ? ' card-locked' : ''}`;
+        card.innerHTML = `
+          <div class="companion-swatch" style="background:linear-gradient(135deg, ${c.primaryColor}, ${c.secondaryColor});">${escapeHtml(c.icon)}</div>
+          <div class="card-col">
+            <div class="card-title">
+              <span>${escapeHtml(c.name)}</span>
+              <span class="companion-bonus-badge">${escapeHtml(c.bonusLabel)}</span>
+              ${levelLocked ? `<span class="badge lock-badge">Lv ${c.requiredLevel}</span>` : ''}
+            </div>
+            <div class="card-desc">${escapeHtml(c.description)}</div>
+          </div>
+          <button type="button" class="btn ${owned ? (active ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${!owned && (levelLocked || save.pearls < c.cost) ? 'disabled' : ''}>
+            ${
+              owned
+                ? active
+                  ? 'Active'
+                  : 'Rest'
+                : levelLocked
+                  ? `Lv ${c.requiredLevel} req`
+                  : `<span class="pearl-dot" style="width:11px;height:11px;"></span> ${c.cost}`
+            }
+          </button>
+        `;
+        card.querySelector('button')?.addEventListener('click', () => this.actions.onBuyOrToggleCompanion(c.id));
+        body.appendChild(card);
+      }
+
+      this.section(body, 'Aquarium Decor');
       for (const d of DECOR_ITEMS) {
         const owned = save.ownedDecor.includes(d.id);
         const active = save.activeDecor.includes(d.id);
@@ -1690,12 +1948,12 @@ export class GameUI {
           <div class="theme-swatch" style="background:linear-gradient(135deg, ${d.primaryColor}, ${d.secondaryColor});"></div>
           <div class="card-col">
             <div class="card-title">
-              <span>${d.name}</span>
+              <span>${escapeHtml(d.name)}</span>
               ${levelLocked ? `<span class="badge lock-badge">Lv ${d.requiredLevel}</span>` : ''}
             </div>
-            <div class="card-desc">${d.description}</div>
+            <div class="card-desc">${escapeHtml(d.description)}</div>
           </div>
-          <button class="btn ${owned ? (active ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${!owned && (levelLocked || save.pearls < d.cost) ? 'disabled' : ''}>
+          <button type="button" class="btn ${owned ? (active ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${!owned && (levelLocked || save.pearls < d.cost) ? 'disabled' : ''}>
             ${
               owned
                 ? active
@@ -1711,6 +1969,44 @@ export class GameUI {
         body.appendChild(card);
       }
     } else {
+      this.section(body, 'Aquarium Wings');
+      for (const t of TANKS) {
+        const unlocked = save.unlockedTanks.includes(t.id);
+        const isActive = save.activeTankId === t.id;
+        const levelLocked = !unlocked && save.level < t.requiredLevel;
+        const snap = unlocked ? getTankWingSnapshot(save, t.id) : null;
+        const card = document.createElement('div');
+        card.className = `card${levelLocked ? ' card-locked' : ''}`;
+        card.innerHTML = `
+          <div class="theme-swatch" style="background:radial-gradient(circle at 30% 30%, ${t.accentColor}, #072235);"></div>
+          <div class="card-col">
+            <div class="card-title">
+              <span>${escapeHtml(t.name)}</span>
+              ${unlocked ? `<span class="badge" style="color:${t.accentColor};background:rgba(255,255,255,0.1);">${snap?.fish.length ?? 0} fish</span>` : ''}
+              ${levelLocked ? `<span class="badge lock-badge">Lv ${t.requiredLevel}</span>` : ''}
+            </div>
+            <div class="card-desc">${escapeHtml(t.description)}</div>
+          </div>
+          <button type="button" class="btn ${unlocked ? (isActive ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${isActive || (!unlocked && (levelLocked || save.pearls < t.cost)) ? 'disabled' : ''}>
+            ${
+              unlocked
+                ? isActive
+                  ? 'Viewing'
+                  : 'Switch'
+                : levelLocked
+                  ? `Lv ${t.requiredLevel} req`
+                  : `<span class="pearl-dot" style="width:11px;height:11px;"></span> ${t.cost}`
+            }
+          </button>
+        `;
+        card.querySelector('button')?.addEventListener('click', () => {
+          if (unlocked) this.actions.onSwitchTank(t.id);
+          else this.actions.onUnlockTank(t.id);
+        });
+        body.appendChild(card);
+      }
+
+      this.section(body, `Tank Themes (${TANK_MAP[save.activeTankId]?.shortName ?? 'Lagoon'})`);
       for (const t of THEMES) {
         const owned = save.ownedThemes.includes(t.id);
         const active = save.activeTheme === t.id;
@@ -1721,12 +2017,12 @@ export class GameUI {
           <div class="theme-swatch" style="background:linear-gradient(180deg, ${t.waterTop}, ${t.waterMid}, ${t.waterBottom});"></div>
           <div class="card-col">
             <div class="card-title">
-              <span>${t.name}</span>
+              <span>${escapeHtml(t.name)}</span>
               ${levelLocked ? `<span class="badge lock-badge">Lv ${t.requiredLevel}</span>` : ''}
             </div>
-            <div class="card-desc">${t.description}</div>
+            <div class="card-desc">${escapeHtml(t.description)}</div>
           </div>
-          <button class="btn ${owned ? (active ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${!owned && (levelLocked || save.pearls < t.cost) ? 'disabled' : ''}>
+          <button type="button" class="btn ${owned ? (active ? 'btn-gold' : 'btn-ghost') : levelLocked ? 'btn-ghost' : 'btn-primary'}" ${!owned && (levelLocked || save.pearls < t.cost) ? 'disabled' : ''}>
             ${
               owned
                 ? active
@@ -1748,7 +2044,7 @@ export class GameUI {
 
   private updateHunger(save: SaveState): void {
     if (!this.hungerRefs.size) return;
-    for (const fish of [...save.tankFish, ...save.storedFish]) {
+    for (const fish of getAllOwnedFish(save)) {
       const refs = this.hungerRefs.get(fish.uid);
       if (!refs) continue;
       const hunger = Math.max(0, Math.min(100, Math.round(fish.hunger)));
@@ -1901,6 +2197,159 @@ export class GameUI {
       : 'Ready to hatch!';
   }
 
+  private updateExpeditionTimers(root: HTMLElement, save: SaveState): void {
+    const exps = save.expeditions ?? [];
+    if (exps.length === 0) return;
+    const byId = new Map(exps.map((e) => [e.id, e]));
+    const now = Date.now();
+    root.querySelectorAll<HTMLProgressElement>('.exp-progress').forEach((bar) => {
+      const id = bar.dataset.expProgress;
+      const exp = id ? byId.get(id) : undefined;
+      if (!exp) return;
+      const remaining = Math.max(0, exp.endsAt - now);
+      const total = Math.max(1, exp.endsAt - exp.startedAt);
+      bar.max = 1;
+      bar.value = Math.max(0, Math.min(1, 1 - remaining / total));
+    });
+    root.querySelectorAll<HTMLElement>('.exp-time').forEach((label) => {
+      const id = label.dataset.expTime;
+      const exp = id ? byId.get(id) : undefined;
+      if (!exp) return;
+      const remaining = Math.max(0, exp.endsAt - now);
+      if (remaining <= 0) {
+        label.textContent = 'Ready to claim!';
+      } else {
+        const totalSec = Math.ceil(remaining / 1000);
+        const hrs = Math.floor(totalSec / 3600);
+        const mins = Math.floor((totalSec % 3600) / 60);
+        const secs = totalSec % 60;
+        label.textContent = hrs > 0
+          ? `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`
+          : `${mins}:${String(secs).padStart(2, '0')}`;
+      }
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-exp-claim]').forEach((btn) => {
+      const id = btn.dataset.expClaim;
+      const exp = id ? byId.get(id) : undefined;
+      if (!exp) return;
+      const ready = now >= exp.endsAt;
+      btn.disabled = !ready;
+      btn.closest('.expedition-card')?.classList.toggle('ready', ready);
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-exp-recall]').forEach((btn) => {
+      const id = btn.dataset.expRecall;
+      const exp = id ? byId.get(id) : undefined;
+      if (!exp) return;
+      btn.disabled = now >= exp.endsAt;
+    });
+  }
+
+  private fillExpeditions(body: HTMLElement, save: SaveState): void {
+    const exps = save.expeditions ?? [];
+    this.section(body, `Charted Expeditions (${exps.length}/${MAX_EXPEDITIONS})`);
+
+    for (const e of exps) {
+      const route = EXPEDITION_ROUTE_MAP[e.routeId];
+      const fish = (save.storedFish ?? []).find((f) => f.uid === e.fishUid);
+      const sp = fish ? SPECIES_MAP[fish.speciesId] : undefined;
+      const fishLabel = fish ? (fish.nickname || sp?.name || fish.speciesId) : 'Scout';
+      const affinity = !!(route && fish && hasBiomeAffinity(route, fish.speciesId));
+      const ready = isExpeditionReady(e);
+      const expIdEsc = escapeHtml(e.id);
+
+      const card = document.createElement('section');
+      card.className = `card log-card expedition-card${ready ? ' ready' : ''}`;
+      card.innerHTML = `
+        <div class="card-title">
+          <span>${route ? `${route.icon} ${escapeHtml(route.name)}` : escapeHtml(e.routeId)}</span>
+          ${affinity ? '<span class="badge affinity-badge">★ Affinity</span>' : ''}
+        </div>
+        <div class="card-desc">
+          Scout: <strong>${escapeHtml(fishLabel)}</strong>
+          <progress class="exp-progress" data-exp-progress="${expIdEsc}" aria-label="Expedition progress" max="1" value="0"></progress>
+          <span class="exp-time" data-exp-time="${expIdEsc}"></span>
+        </div>
+        <div class="order-actions">
+          <button type="button" class="btn btn-primary" data-act="claim" data-exp-claim="${expIdEsc}"${ready ? '' : ' disabled'}>Claim Haul</button>
+          <button type="button" class="btn btn-ghost" data-act="cancel" data-exp-recall="${expIdEsc}"${ready ? ' disabled' : ''}>Recall</button>
+        </div>
+      `;
+      card.querySelector('[data-act="claim"]')?.addEventListener('click', () => this.actions.onClaimExpedition(e.id));
+      card.querySelector('[data-act="cancel"]')?.addEventListener('click', () => this.actions.onCancelExpedition(e.id));
+      this.updateExpeditionTimers(card, save);
+      body.appendChild(card);
+    }
+
+    if (exps.length < MAX_EXPEDITIONS) {
+      const unlockedRoutes = EXPEDITION_ROUTES.filter((r) => save.level >= r.requiredLevel);
+      const curRoute = EXPEDITION_ROUTE_MAP[this.expRouteId];
+      if (!curRoute || save.level < curRoute.requiredLevel) {
+        this.expRouteId = unlockedRoutes[0]?.id ?? EXPEDITION_ROUTES[0].id;
+      }
+      const selectedRoute = EXPEDITION_ROUTE_MAP[this.expRouteId];
+      const availableFish = getAvailableExpeditionFish(save);
+      if (!availableFish.some((f) => f.uid === this.expFishUid)) {
+        this.expFishUid = availableFish[0]?.uid ?? '';
+      }
+
+      const routeOptions = EXPEDITION_ROUTES.map((r) => {
+        const locked = save.level < r.requiredLevel;
+        const label = `${r.icon} ${r.name} (${r.durationMin}m)${locked ? ` · Lv ${r.requiredLevel} req` : ''}`;
+        return `<option value="${escapeHtml(r.id)}"${r.id === this.expRouteId ? ' selected' : ''}${locked ? ' disabled' : ''}>${escapeHtml(label)}</option>`;
+      }).join('');
+
+      const fishOptions =
+        availableFish.length > 0
+          ? availableFish
+              .map((f) => {
+                const sp = SPECIES_MAP[f.speciesId];
+                const aff = selectedRoute && hasBiomeAffinity(selectedRoute, f.speciesId);
+                const label = `${f.nickname || sp?.name || f.speciesId}${aff ? ' ★ Affinity' : ''}`;
+                return `<option value="${escapeHtml(f.uid)}"${f.uid === this.expFishUid ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+              })
+              .join('')
+          : '<option value="">No idle fish in Cove Storage</option>';
+
+      const canDispatch =
+        availableFish.length > 0 &&
+        unlockedRoutes.length > 0 &&
+        save.level >= selectedRoute.requiredLevel &&
+        !!this.expFishUid;
+
+      const form = document.createElement('div');
+      form.className = 'card exp-dispatch-form';
+      form.innerHTML = `
+        <div class="exp-form-fields">
+          <select class="exp-select" id="exp-route-select" aria-label="Expedition route">${routeOptions}</select>
+          <select class="exp-select" id="exp-fish-select" aria-label="Scout fish"${availableFish.length === 0 ? ' disabled' : ''}>${fishOptions}</select>
+        </div>
+        <div class="card-desc">
+          ${
+            availableFish.length === 0
+              ? 'Move a fish to Cove Storage to send on expeditions.'
+              : `${escapeHtml(selectedRoute.description)} (+${selectedRoute.basePearls} pearls · +${selectedRoute.baseTokens} tokens)`
+          }
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-dispatch-exp"${canDispatch ? '' : ' disabled'}>Dispatch Scout</button>
+      `;
+
+      const routeSel = form.querySelector<HTMLSelectElement>('#exp-route-select')!;
+      const fishSel = form.querySelector<HTMLSelectElement>('#exp-fish-select')!;
+      routeSel.addEventListener('change', () => {
+        this.expRouteId = routeSel.value as ExpeditionRouteId;
+        this.refresh();
+      });
+      fishSel.addEventListener('change', () => {
+        this.expFishUid = fishSel.value;
+      });
+      form.querySelector('#btn-dispatch-exp')?.addEventListener('click', () => {
+        if (!this.expFishUid) return;
+        this.actions.onStartExpedition(this.expRouteId, this.expFishUid);
+      });
+      body.appendChild(form);
+    }
+  }
+
   private fillHatchery(body: HTMLElement, save: SaveState): void {
     const v = save.visitor;
     const visitor = VISITORS.find(item => item.id === v?.visitorId);
@@ -1916,7 +2365,7 @@ export class GameUI {
     const full = !hasRoom(save);
     if (egg) {
       const parent = (id: string) => {
-        const fish = [...save.tankFish, ...save.storedFish].find(f => f.uid === id);
+        const fish = getAllOwnedFish(save).find(f => f.uid === id);
         return fish ? escapeHtml(fish.nickname || SPECIES_MAP[fish.speciesId].name) : 'Former resident';
       };
       const card = this.entry(body, 'Hatchery',
@@ -1930,8 +2379,12 @@ export class GameUI {
     const count = eligibleParents(save, now).length;
     const reason = full ? 'Tank full · make room' : count < 2 ? 'Need two eligible Companion+ fish'
       : save.food < BREED_FOOD_COST ? 'Need 2 food' : '';
+    const scopeLabel =
+      save.unlockedTanks.length > 1
+        ? ` in ${escapeHtml(TANK_MAP[save.activeTankId]?.name ?? 'current tank')}`
+        : '';
     const card = this.entry(body, 'Hatchery',
-      `${count} eligible · Companion or closer, hunger 60+, 8h between eggs.<br>${reason}`);
+      `${count} eligible${scopeLabel} · Companion or closer, hunger 60+, 8h between eggs.<br>${reason}`);
     card.classList.add('hatchery-card');
     const duration = breedingDuration(save) / 1000;
     const time = `${Math.floor(duration / 60)} min` + (duration % 60 ? ` ${duration % 60} s` : '');
@@ -1941,92 +2394,178 @@ export class GameUI {
 
   private fillRosterSheet(panel: HTMLElement, save: SaveState): void {
     const cap = getTankCapacity(save.upgrades.capacity);
-    panel.appendChild(this.makeHeader('My Fish',
-      `${save.tankFish.length}/${cap} swimming · ${save.storedFish.length} in cove storage`));
+    const allOwned = getAllOwnedFish(save);
+    const totalSwimming = allOwned.length - save.storedFish.length;
+    const activeWingName = TANK_MAP[save.activeTankId]?.name ?? 'Main Lagoon';
+    const activeWingShort = TANK_MAP[save.activeTankId]?.shortName ?? 'Lagoon';
+    panel.appendChild(
+      this.makeHeader(
+        'My Fish',
+        `${totalSwimming} swimming (${save.tankFish.length}/${cap} in ${escapeHtml(activeWingShort)}) · ${save.storedFish.length} in cove storage`
+      )
+    );
     const body = document.createElement('div');
     body.className = 'sheet-body';
     this.fillHatchery(body, save);
-    const canRelease = save.tankFish.length + save.storedFish.length > 1;
 
-    for (const stored of [false, true]) {
-      const fish = stored ? save.storedFish : save.tankFish;
-      if (stored && !fish.length) continue;
-      this.section(body, stored ? 'Cove Storage' : 'Swimming in Aquarium');
-      for (const f of fish) {
-        const sp = SPECIES_MAP[f.speciesId];
-        if (!sp) continue;
-        const uid = escapeHtml(f.uid);
-        const meta = RARITY_META[sp.rarity];
-        const confirming = this.confirmReleaseUid === f.uid;
-        const card = document.createElement('div');
-        card.className = 'card roster-card';
-        card.innerHTML = `
-          <img src="${fishThumb(f, sp)}" alt="${escapeHtml(sp.name)}" />
-          <div class="card-col">
-            <div class="card-title">${escapeHtml(f.nickname || sp.name)}
-              <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
-            </div>
-            <div class="card-desc">${f.nickname ? sp.name + ' · ' : ''}${Math.round(sp.baseSize * f.sizeFactor * 0.6)}cm · +${sp.pearlRate}/min</div>
-            ${bondRow(f)}
-            <div class="card-desc" data-hunger-label="${uid}"></div>
-            <div class="hunger-bar-wrap"><div class="hunger-bar-fill" data-hunger-bar="${uid}"></div></div>
-          </div>
-          <div class="fish-actions">
-            <button type="button" class="btn btn-ghost" data-act="${stored ? 'add' : 'store'}"
-              ${stored && save.tankFish.length >= cap ? 'disabled' : ''}>${stored ? 'Add' : 'Store'}</button>
-            <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
-            <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
-              ${canRelease ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
-            <button type="button" class="btn btn-ghost${confirming ? ' confirm-release' : ''}" data-act="donate" ${canRelease ? '' : 'disabled'}
-              title="Donate to the Harbor Museum: +${getDonatePearls(sp.sellValue)} pearls, +${sp.sellValue} fame">${confirming ? 'Sure? Donate' : 'Donate'}</button>
-          </div>
-          <div class="nick-row">
-            <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${sp.name}" data-nick-input="${uid}">
-            <button type="button" class="btn btn-ghost" data-act="rename">Save</button>
-          </div>`;
-        this.hungerRefs.set(f.uid, {
-          bar: card.querySelector<HTMLElement>('[data-hunger-bar]')!,
-          label: card.querySelector<HTMLElement>('[data-hunger-label]')!
-        });
-        const input = card.querySelector('input')!;
-        const commitNick = this.wireNickInput(input, f);
-        card.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
-          if (commitNick()) this.refresh();
-        });
-        card.querySelector('[data-act="customize"]')?.addEventListener('click', () => {
-          this.confirmReleaseUid = null;
-          this.actions.onCustomizeFish(f.uid);
-        });
-        card.querySelector('.fish-actions button')?.addEventListener('click', () => {
-          this.confirmReleaseUid = null;
-          if (stored) this.actions.onMoveFishToTank(f.uid);
-          else this.actions.onMoveFishToStorage(f.uid);
-        });
-        card.querySelector('[data-act="donate"]')?.addEventListener('click', () => {
-          this.confirmReset = false;
-          if (!confirming && fishNeedsReleaseConfirm(f)) {
-            this.confirmReleaseUid = f.uid;
-            this.refresh();
-            return;
-          }
-          this.confirmReleaseUid = null;
-          this.actions.onDonateFish(f.uid);
-        });
-        card.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
-          this.confirmReset = false;
-          if (!confirming && fishNeedsReleaseConfirm(f)) {
-            this.confirmReleaseUid = f.uid;
-            this.refresh();
-            return;
-          }
-          this.confirmReleaseUid = null;
-          this.actions.onReleaseFish(f.uid);
-        });
-        body.appendChild(card);
+    const wingStrip = document.createElement('div');
+    wingStrip.className = 'wing-strip';
+    for (const t of TANKS) {
+      const unlocked = save.unlockedTanks.includes(t.id);
+      const isActive = save.activeTankId === t.id;
+      const snap = unlocked ? getTankWingSnapshot(save, t.id) : null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wing-chip${isActive ? ' active' : ''}`;
+      if (unlocked) {
+        btn.disabled = isActive;
+        btn.innerHTML = `<span>${escapeHtml(t.shortName)} ${snap?.fish.length ?? 0}/${cap}</span><small>${isActive ? 'Viewing' : 'Switch'}</small>`;
+        btn.addEventListener('click', () => this.actions.onSwitchTank(t.id));
+      } else {
+        const locked = save.level < t.requiredLevel;
+        btn.disabled = locked || save.pearls < t.cost;
+        btn.innerHTML = `<span>${escapeHtml(t.shortName)}</span><small>${locked ? `Lv ${t.requiredLevel}` : `${t.cost} pearls`}</small>`;
+        btn.addEventListener('click', () => this.actions.onUnlockTank(t.id));
       }
+      wingStrip.appendChild(btn);
+    }
+    body.appendChild(wingStrip);
+    this.fillExpeditions(body, save);
+
+    const canRelease = allOwned.length > 1;
+    const otherUnlocked = save.unlockedTanks.filter((tid) => tid !== save.activeTankId && !!TANK_MAP[tid]);
+
+    const appendFishCard = (
+      f: FishInstance,
+      location: { kind: 'active' } | { kind: 'other'; wingId: TankId } | { kind: 'stored' }
+    ): void => {
+      const sp = SPECIES_MAP[f.speciesId];
+      if (!sp) return;
+      const uid = escapeHtml(f.uid);
+      const meta = RARITY_META[sp.rarity];
+      const trait = TRAIT_MAP[getFishTrait(f)];
+      const confirming = this.confirmReleaseUid === f.uid;
+      const scouting = location.kind === 'stored' && isFishOnExpedition(save, f.uid);
+      const moveButtonsHtml =
+        location.kind === 'active' && otherUnlocked.length > 0
+          ? otherUnlocked
+              .map((otherId) => {
+                const snap = getTankWingSnapshot(save, otherId);
+                const full = (snap?.fish.length ?? 0) >= cap;
+                return `<button type="button" class="btn btn-ghost" data-move-wing="${otherId}" ${full ? 'disabled' : ''}>→ ${escapeHtml(TANK_MAP[otherId].shortName)}</button>`;
+              })
+              .join('')
+          : location.kind === 'other'
+            ? `<button type="button" class="btn btn-ghost" data-move-wing="${save.activeTankId}" ${save.tankFish.length >= cap ? 'disabled' : ''}>Move Here</button>`
+            : '';
+
+      const primaryBtnHtml =
+        location.kind === 'stored'
+          ? `<button type="button" class="btn btn-ghost" data-act="add" ${save.tankFish.length >= cap || scouting ? 'disabled' : ''}>Add</button>`
+          : `<button type="button" class="btn btn-ghost" data-act="store">Store</button>`;
+
+      const card = document.createElement('div');
+      card.className = 'card roster-card';
+      card.innerHTML = `
+        <img src="${fishThumb(f, sp)}" alt="${escapeHtml(sp.name)}" />
+        <div class="card-col">
+          <div class="card-title">${escapeHtml(f.nickname || sp.name)}
+            <span class="badge" style="color:${meta.color};background:${meta.bg};">${meta.label}</span>
+            <span class="trait-badge">${trait.icon} ${escapeHtml(trait.label)}</span>
+            ${scouting ? '<span class="badge scouting-badge">Scouting</span>' : ''}
+          </div>
+          <div class="card-desc">${f.nickname ? `${escapeHtml(sp.name)} · ` : ''}${Math.round(sp.baseSize * f.sizeFactor * 0.6)}cm · +${sp.pearlRate}/min</div>
+          ${bondRow(f)}
+          <div class="card-desc" data-hunger-label="${uid}"></div>
+          <div class="hunger-bar-wrap"><div class="hunger-bar-fill" data-hunger-bar="${uid}"></div></div>
+        </div>
+        <div class="fish-actions">
+          ${moveButtonsHtml}
+          ${primaryBtnHtml}
+          <button type="button" class="btn btn-ghost" data-act="customize">Customize</button>
+          <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
+            ${canRelease && !scouting ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
+          <button type="button" class="btn btn-ghost${confirming ? ' confirm-release' : ''}" data-act="donate" ${canRelease && !scouting ? '' : 'disabled'}
+            title="Donate to the Harbor Museum: +${getDonatePearls(sp.sellValue)} pearls, +${sp.sellValue} fame">${confirming ? 'Sure? Donate' : 'Donate'}</button>
+        </div>
+        <div class="nick-row">
+          <input class="nick-input" maxlength="16" placeholder="Nickname" aria-label="Nickname for ${escapeHtml(sp.name)}" data-nick-input="${uid}">
+          <button type="button" class="btn btn-ghost" data-act="rename">Save</button>
+        </div>`;
+      this.hungerRefs.set(f.uid, {
+        bar: card.querySelector<HTMLElement>('[data-hunger-bar]')!,
+        label: card.querySelector<HTMLElement>('[data-hunger-label]')!
+      });
+      const input = card.querySelector('input')!;
+      const commitNick = this.wireNickInput(input, f);
+      card.querySelector('[data-act="rename"]')?.addEventListener('click', () => {
+        if (commitNick()) this.refresh();
+      });
+      card.querySelector('[data-act="customize"]')?.addEventListener('click', () => {
+        this.confirmReleaseUid = null;
+        this.actions.onCustomizeFish(f.uid);
+      });
+      card.querySelectorAll<HTMLButtonElement>('[data-move-wing]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.confirmReleaseUid = null;
+          this.actions.onMoveFishToWing(f.uid, btn.dataset.moveWing as TankId);
+        });
+      });
+      card.querySelector('[data-act="add"]')?.addEventListener('click', () => {
+        this.confirmReleaseUid = null;
+        this.actions.onMoveFishToTank(f.uid);
+      });
+      card.querySelector('[data-act="store"]')?.addEventListener('click', () => {
+        this.confirmReleaseUid = null;
+        this.actions.onMoveFishToStorage(f.uid);
+      });
+      card.querySelector('[data-act="donate"]')?.addEventListener('click', () => {
+        this.confirmReset = false;
+        if (!confirming && fishNeedsReleaseConfirm(f)) {
+          this.confirmReleaseUid = f.uid;
+          this.refresh();
+          return;
+        }
+        this.confirmReleaseUid = null;
+        this.actions.onDonateFish(f.uid);
+      });
+      card.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
+        this.confirmReset = false;
+        if (!confirming && fishNeedsReleaseConfirm(f)) {
+          this.confirmReleaseUid = f.uid;
+          this.refresh();
+          return;
+        }
+        this.confirmReleaseUid = null;
+        this.actions.onReleaseFish(f.uid);
+      });
+      body.appendChild(card);
+    };
+
+    this.section(body, `Swimming in ${activeWingName}`);
+    if (save.tankFish.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'No fish in this wing yet.';
+      body.appendChild(empty);
+    } else {
+      for (const f of save.tankFish) appendFishCard(f, { kind: 'active' });
+    }
+
+    for (const otherId of otherUnlocked) {
+      const snap = getTankWingSnapshot(save, otherId);
+      if (!snap || snap.fish.length === 0) continue;
+      this.section(body, `Swimming in ${TANK_MAP[otherId].name}`);
+      for (const f of snap.fish) appendFishCard(f, { kind: 'other', wingId: otherId });
+    }
+
+    if (save.storedFish.length > 0) {
+      this.section(body, 'Cove Storage');
+      for (const f of save.storedFish) appendFishCard(f, { kind: 'stored' });
     }
 
     const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
     resetBtn.className = 'btn btn-danger';
     resetBtn.style.marginTop = '10px';
     resetBtn.textContent = this.confirmReset ? 'Tap again to reset all progress' : 'Reset Tank & Progress';

@@ -23,6 +23,7 @@ import {
   getMuseumDiveBonusPct,
   getMuseumLuckBonus,
   getMuseumTankBonusPct,
+  getOceanWeather,
   getWeekFestival
 } from '../data/ocean';
 import {
@@ -66,11 +67,11 @@ describe('moon phases', () => {
 });
 
 describe('weekly festival', () => {
-  it('rotates through all three festivals on consecutive weeks', () => {
+  it('rotates through all six festivals on consecutive weeks', () => {
     const monday = new Date(2025, 0, 6, 12);
-    const ids = [0, 1, 2, 3, 4, 5].map((w) => getWeekFestival(new Date(2025, 0, 6 + w * 7, 12)).id);
-    expect(new Set(ids.slice(0, 3)).size).toBe(3);
-    expect(ids.slice(3)).toEqual(ids.slice(0, 3));
+    const ids = Array.from({ length: 12 }, (_, w) => getWeekFestival(new Date(2025, 0, 6 + w * 7, 12)).id);
+    expect(new Set(ids.slice(0, 6)).size).toBe(6);
+    expect(ids.slice(6)).toEqual(ids.slice(0, 6));
     expect(getWeekFestival(monday).id).toBe(ids[0]);
   });
 
@@ -111,26 +112,31 @@ describe('buildDiveModifiers with moon, festival and museum', () => {
     throw new Error('no date');
   }
 
-  it('merges full moon + meteor shower + museum bonuses', () => {
+  it('merges full moon + meteor shower + museum + weather bonuses', () => {
     const d = findDate('full', 'meteor_shower');
+    const weather = getOceanWeather(d);
     const s = freshSave();
     s.museumClaimed = [2, 4];
     const m = buildDiveModifiers(s, d);
-    expect(m.luckLevels).toBe(2 + 1);
-    expect(m.pearlMult).toBeCloseTo(1.1 * 1.15 * 1.05);
-    expect(m.namedRareBonus).toBeCloseTo(0.006);
+    expect(m.luckLevels).toBe(2 + 1 + weather.luckLevels);
+    expect(m.pearlMult).toBeCloseTo(1.1 * 1.15 * 1.05 * weather.pearlMult);
+    expect(m.namedRareBonus).toBeCloseTo(0.006 + weather.namedRareBonus);
     expect(m.junkChanceMult).toBe(1);
-    expect(m.poolBonus).toBe(0);
+    expect(m.poolBonus).toBe(weather.poolBonus);
   });
 
   it('jelly bloom adds a pool and salvage tide boosts junk', () => {
-    const jelly = buildDiveModifiers(freshSave(), findDate('waxing_crescent', 'jelly_bloom'));
-    expect(jelly.poolBonus).toBe(1);
-    expect(jelly.pearlMult).toBeCloseTo(1.1);
-    const salvage = buildDiveModifiers(freshSave(), findDate('new', 'salvage_tide'));
+    const jellyDate = findDate('waxing_crescent', 'jelly_bloom');
+    const jellyWeather = getOceanWeather(jellyDate);
+    const jelly = buildDiveModifiers(freshSave(), jellyDate);
+    expect(jelly.poolBonus).toBe(1 + jellyWeather.poolBonus);
+    expect(jelly.pearlMult).toBeCloseTo(1.1 * jellyWeather.pearlMult);
+    const salvageDate = findDate('new', 'salvage_tide');
+    const salvageWeather = getOceanWeather(salvageDate);
+    const salvage = buildDiveModifiers(freshSave(), salvageDate);
     expect(salvage.junkPearlMult).toBeCloseTo(2.5 * 2);
     expect(salvage.junkChanceMult).toBe(1.5);
-    expect(salvage.namedRareBonus).toBeCloseTo(0.006);
+    expect(salvage.namedRareBonus).toBeCloseTo(0.006 + salvageWeather.namedRareBonus);
   });
 
   it('defaults keep the new fields neutral', () => {

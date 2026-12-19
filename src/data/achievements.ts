@@ -1,6 +1,9 @@
 import { getMasteryStars, isWhopper, morphCount } from './hatchery';
 import { SPECIES, ZONES, getZoneSpecies } from './catalog';
 import { JUNK_ITEMS, MAX_ANGLER_SKILL } from './fishing';
+import { COMPANIONS } from './companions';
+import { TANKS } from './tanks';
+import { FESTIVAL_SPECIES, WEATHERS } from './ocean';
 import type { BobberId, SaveState, ZoneId } from '../types';
 
 export interface AchievementDef {
@@ -249,6 +252,108 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     title: 'Ocean Scholar',
     check: (save) =>
       SPECIES.filter((s) => getMasteryStars(save.discoveries[s.id]?.count ?? 0) >= 3).length >= 5
+  },
+  {
+    id: 'reef_companion',
+    name: 'Reef Buddy',
+    description: 'Unlock any Aquarium Companion.',
+    rewardText: '+60 pearls',
+    pearls: 60,
+    check: (save) => (save.ownedCompanions ?? []).length >= 1
+  },
+  {
+    id: 'full_crew',
+    name: 'Sanctuary Crew',
+    description: 'Unlock all 4 Aquarium Companions.',
+    rewardText: '+250 pearls · Title: Reef Keeper',
+    pearls: 250,
+    title: 'Reef Keeper',
+    check: (save) => COMPANIONS.every((c) => (save.ownedCompanions ?? []).includes(c.id))
+  },
+  {
+    id: 'wing_expander',
+    name: 'Wing Architect',
+    description: 'Unlock a second Aquarium Wing.',
+    rewardText: '+150 pearls',
+    pearls: 150,
+    check: (save) => (save.unlockedTanks ?? []).length >= 2
+  },
+  {
+    id: 'grand_gallery',
+    name: 'Grand Aquarist',
+    description: 'Unlock all 3 Aquarium Wings.',
+    rewardText: '+350 pearls · Title: Grand Aquarist',
+    pearls: 350,
+    title: 'Grand Aquarist',
+    check: (save) => TANKS.every((t) => (save.unlockedTanks ?? []).includes(t.id))
+  },
+  {
+    id: 'tank_designer',
+    name: 'Tank Designer',
+    description: 'Move or flip a placed decor item in Arrange Mode.',
+    rewardText: '+50 pearls',
+    pearls: 50,
+    check: (save) => (save.stats.decorArranged ?? 0) >= 1
+  },
+  {
+    id: 'memory_keeper',
+    name: 'Tide Photographer',
+    description: 'Save a snapshot in Photo Studio.',
+    rewardText: '+40 pearls',
+    pearls: 40,
+    check: (save) => (save.stats.photosTaken ?? 0) >= 1
+  },
+  {
+    id: 'weather_watcher',
+    name: 'Storm Chaser',
+    description: 'Finish dives under 3 different ocean weather conditions.',
+    rewardText: '+80 pearls',
+    pearls: 80,
+    check: (save) => (save.weatherSeen ?? []).length >= 3
+  },
+  {
+    id: 'all_weathers',
+    name: 'Sky & Tide Sage',
+    description: 'Experience all 5 hourly ocean weather conditions on dives.',
+    rewardText: '+220 pearls · Title: Tide Watcher',
+    pearls: 220,
+    title: 'Tide Watcher',
+    check: (save) => WEATHERS.every((w) => (save.weatherSeen ?? []).includes(w.id))
+  },
+  {
+    id: 'festival_shopper',
+    name: 'Festival Patron',
+    description: 'Spend Festival Tokens at the rotating Festival Stall.',
+    rewardText: '+60 pearls',
+    pearls: 60,
+    check: (save) => (save.stats.festivalPurchases ?? 0) >= 1
+  },
+  {
+    id: 'festival_collector',
+    name: 'Six-Tide Celebrant',
+    description: 'Catch at least 3 distinct weekly Tide Festival species.',
+    rewardText: '+180 pearls · Title: Tide Celebrant',
+    pearls: 180,
+    title: 'Tide Celebrant',
+    check: (save) =>
+      FESTIVAL_SPECIES.filter((sp) => (save.festivalCatches?.[sp.id] ?? 0) > 0).length >= 3
+  },
+  {
+    id: 'first_expedition',
+    name: 'Harbor Scout',
+    description: 'Complete your first Charted Expedition.',
+    rewardText: '+75 pearls',
+    pearls: 75,
+    check: (save) => (save.stats.expeditionsCompleted ?? 0) >= 1
+  },
+  {
+    id: 'master_navigator',
+    name: 'Charted Voyager',
+    description: 'Complete 10 Charted Expeditions.',
+    rewardText: '+260 pearls · Title: Tide Voyager',
+    pearls: 260,
+    title: 'Tide Voyager',
+    check: (save) => (save.stats.expeditionsCompleted ?? 0) >= 10
   }
 ];
 

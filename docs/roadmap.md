@@ -42,22 +42,28 @@ Focus: deepen late-game diving, add new creature silhouettes, expand cosmetics &
 
 ---
 
-## Drop 5 — Living Aquarium & Reef Companions *(Planned)*
+## Drop 5 — Living Aquarium & Reef Companions *(Completed)*
 
-- **Aquarium Critters / Helpers**: Passive companions that live on the sandbed or pass in the background — *Hermit Crab* (auto-collects resting pearl orbs periodically), *Cleaner Shrimp* (slows tank hunger drain), and a rare drifting *Whale Calf* silhouette for atmosphere.
-- **Multi-Tank Wing System**: Unlockable 2nd and 3rd themed display tanks so players can curate biome tanks (e.g., Shallow Reef Lounge vs. Thermal Caldera Grotto) instead of shelving favorites in Cove Storage.
-- **Drag-to-Arrange Decor & Flip**: Optional layout mode allowing players to drag placed decor horizontally along the sandbed and flip orientation to compose custom scenes.
-- **Fish Personalities & Social Interactions**: Subtle species traits (curious, shy, playful) driving schooling clusters, peeking out of driftwood arches, and reacting differently to taps.
-- **Photo Studio Frames & Stamps**: Optional decorative borders, date/title stamps, and watermark toggles when saving tank PNG snapshots.
+Focus: bring the aquarium alive with passive critters, multi-tank biome curation, custom sandbed layouts, fish personalities, and CSP-safe Photo Studio snapshots.
+
+- **Reef Companions (`src/data/companions.ts`)**: 4 unlockable companions with shop buy/active/rest toggles, custom Canvas vector art, and tap reactions — *Harbor Hermit Crab* (auto-collects resting pearl orbs every `4.5s`), *Reef Cleaner Shrimp* (`-22%` live & offline hunger drain across all wings), *Sunbeam Starfish* (`+8%` tank pearls), and *Deepwater Whale Calf* (gliding deep-backdrop silhouette, `+12%` tank pearls).
+- **Multi-Tank Wing System (`src/data/tanks.ts`)**: 3 display wings (*Main Lagoon*, *Coral Sanctuary* `sunset` theme, *Abyssal Gallery* `midnight` theme) with HUD quick-switch pills, cross-wing Roster move controls, background passive pearl accrual & gentle hunger drain, cross-wing visitor/museum/sell/rename support, and shared `Seahorse Carousel` breeding speedup.
+- **Drag-to-Arrange Decor & Flip**: Dedicated Arrange Mode (`#btn-arrange` + Shop Decor button) with horizontal sandbed drag (`0.08..0.92`, grab offset & jitter deadzone), mirror-flip (`flipped`), live bubble-emitter & shelter-target updates, per-wing persistence (`decorLayout`), and Reset layout control.
+- **Fish Personalities & Social Behaviors**: 4 traits (*Curious*, *Playful*, *Shy*, *Chill*) assigned on catch/hatch with deterministic legacy fallback, displayed as badges in the fish popover & Roster, driving glass-tap interest, schooling cohesion, shelter peeking, cruising tempo, and distinct tap reactions.
+- **Photo Studio (`src/render/photoStudio.ts`)**: 4 CSP-compliant offscreen Canvas frames (*Clean*, *Postcard*, *Gilded*, *Glass*) with live preview overlay, optional tank/theme/fish/level/title/date stamp toggle, DPR-aware scaling, `blob:` PNG download, and selection/input isolation while active.
+- **Achievements, PWA & Tests**: 6 new achievements (`32 → 38` total: *Reef Buddy*, *Sanctuary Crew*, *Wing Architect*, *Grand Aquarist*, *Tank Designer*, *Tide Photographer*), `public/sw.js` bumped to `tideglass-v4`, and `src/__tests__/drop5.test.ts` coverage.
 
 ---
 
-## Drop 6 — Dynamic Weather, Tides & Expeditions *(Planned)*
+## Drop 6 — Dynamic Weather, Tides & Expeditions *(Completed)*
 
-- **Hourly Weather & Tide Cycles**: Deterministic rotating ocean conditions (*Sunburst*, *Reef Drizzle*, *Biolum Fog*, *Spring Tide*, *Starfall*) visually reflected in surface light/rain/fog and granting light dive modifiers.
-- **3 New Tide Festivals & Token Shop**: Expand weekly rotation to 6 festivals by adding *Coral Spawning*, *Abyssal Aurora*, and *Crab Migration*, plus a Festival Token currency spent in a rotating cosmetic/lure stall.
-- **Charted Expeditions**: Dispatch idle Cove Storage fish on timed scouting voyages (`15m – 4h`) matching biome affinity to return with dyes, lures, salvage relics, and bonus XP.
-- **New Dive Pools & Updraft Currents**: Expand dive variety with *Thermal Updrafts* (brief speed/depth surges), *Pearl Geysers*, and *Sunken Reliquary* pools.
+Focus: bring dynamic ocean rhythms to both the aquarium and dive scenes, expand weekly Tide Festivals with a token stall, and give idle Cove Storage fish a rewarding voyage loop.
+
+- **Hourly Weather Cycles (`src/data/ocean.ts`)**: Deterministic hourly rotation across 5 ocean conditions (*Sunburst*, *Reef Drizzle*, *Biolum Fog*, *Spring Tide*, *Starfall*) with light dive modifiers folded into `buildDiveModifiers`, Canvas ambient overlays in both aquarium and dive renderers, HUD `#weather-pill`, and Living Ocean weather card.
+- **6-Festival Rotation & Token Stall**: Expanded weekly Tide Festivals to 6 by adding *Coral Spawning*, *Abyssal Aurora*, and *Crab Migration* (with 3 new festival species: *Polyp Sprite*, *Aurora Kite*, *March Shell*), plus a Festival Token currency earned from dives, dailies, orders, and expeditions and spent across 24 rotating stall offers (4 per festival, with full-stock protection and rank-requirement notes).
+- **Charted Expeditions (`src/data/expeditions.ts`)**: 4 timed scouting routes (`15m – 4h`: *Reef Patrol*, *Wreck Salvage*, *Trench Survey*, *Caldera Chart*) for up to 2 idle Cove Storage fish, featuring biome affinity bonuses (`1.4×` pearls/XP, `+1` token, double lures), junk relic salvage, duplicate-protected dye unlocks, fish XP & bond tier-up toasts, live Roster Claim/Recall timer updates, and scout protection guards against selling, moving, donating, or recalling ready hauls.
+- **New Dive Pools & Updraft Currents (`src/render/diveRenderer.ts`)**: Added *Thermal Updraft* (speed surge, brief invulnerability, and capped depth boost when below max), *Pearl Geyser* (5-pearl fan with golden pearl + instant pearls), and *Sunken Reliquary* (bonus junk relic + Festival Token that survive snaps).
+- **Achievements, PWA & Tests**: 6 new achievements (`38 → 44` total: *Weather Watcher*, *All Weathers*, *Festival Shopper*, *Festival Collector*, *First Expedition*, *Master Navigator*), `public/sw.js` bumped to `tideglass-v5`, and `src/__tests__/drop6.test.ts` coverage.
 
 ---
 
