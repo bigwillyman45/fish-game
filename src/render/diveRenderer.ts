@@ -1,0 +1,1600 @@
+import { audio } from '../audio';
+import {
+  ABILITIES,
+  RARITY_META,
+  ZONE_MAP,
+  getHookCapacity,
+  getIronLeaderCharges,
+  getMaxLineDepth,
+  getPlayerLevelPearlBonus,
+  getSteerMult,
+  getZoneSpecies
+} from '../data/catalog';
+import type { DiveCatchItem, DivePhase, DiveResult, FishSpecies, Rarity, SaveState, ZoneId } from '../types';
+import { drawFish } from './fishRenderer';
+
+const PX_PER_METER = 32;
+const SURFACE_SCREEN_Y = 178; // Sky above surface at start/end
+
+interface DiveFish {
+  id: number;
+  species: FishSpecies;
+  sizeFactor: number;
+  x: number;
+  y: number; // world Y in px below surface (0 = surface)
+  vx: number;
+  facing: 1 | -1;
+  phase: number;
+  isNew: boolean;
+  shimmerPhase: number;
+  bounceCooldown: number;
+}
+
+interface AttachedFish {
+  species: FishSpecies;
+  sizeFactor: number;
+  isNew: boolean;
+  offsetX: number;
+  offsetY: number;
+  angle: number;
+  phase: number;
+}
+
+interface DivePearl {
+  id: number;
+  kind: 'pearl' | 'gold_pearl';
+  x: number;
+  y: number;
+  value: number;
+  phase: number;
+  radius: number;
+}
+
+interface DiveHazard {
+  id: number;
+  kind: 'jelly' | 'urchin' | 'barracuda';
+  x: number;
+  baseX: number;
+  y: number;
+  vx: number;
+  facing: 1 | -1;
+  phase: number;
+  radius: number;
+  speed: number;
+}
+
+interface DiveParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  kind: 'bubble' | 'sparkle' | 'text' | 'ring' | 'drop';
+  text?: string;
+}
+
+interface WallBump {
+  side: 'left' | 'right';
+  y: number;
+  w: number;
+  h: number;
+  hue: number;
+}
+
+export interface DiveLiveStats {
+  zoneId: ZoneId;
+  phase: DivePhase;
+  depth: number;
+  maxLineDepth: number;
+  pearls: number;
+  catches: number;
+  hookCapacity: number;
+  shieldCharges: number;
+  shieldMax: number;
+  tugCooldown: number;
+  tugMaxCooldown: number;
+  tugUnlocked: boolean;
+  steadyCooldown: number;
+  steadyMaxCooldown: number;
+  steadyActiveSec: number;
+  steadyUnlocked: boolean;
+}
+
+const TUG_ABILITY = ABILITIES.find((a) => a.id === 'tug') ?? { unlockLevel: 5, cooldownSec: 6 };
+const STEADY_ABILITY = ABILITIES.find((a) => a.id === 'steady') ?? { unlockLevel: 12, cooldownSec: 11 };
+const STEADY_DURATION_SEC = 2.6;
+const STEADY_TIME_SCALE = 0.38;
+const INVULN_AFTER_BLOCK_SEC = 1.1;
+
+export class DiveScene {
+  private width = 390;
+  private height = 844;
+  private zoneId: ZoneId = 'shallow';
+  private phase: DivePhase = 'casting';
+  private time = 0;
+  private phaseTimer = 0;
+  private hitstopTimer = 0;
+  private shakeTimer = 0;
+  private flashAlpha = 0;
+  private shieldFlashAlpha = 0;
+
+  private playerLevel = 1;
+  private pearlBonusMult = 1;
+  private maxLineDepth = 22;
+  private maxLinePx = 22 * PX_PER_METER;
+  private hookCapacity = 2;
+  private steerMult = 1;
+
+  // Level-gated abilities & passive shield
+  private tugUnlocked = false;
+  private tugMaxCooldown = TUG_ABILITY.cooldownSec;
+  private tugCooldown = 0;
+  private tugDashTimer = 0;
+  private tugDashDir: -1 | 1 = 1;
+  private steadyUnlocked = false;
+  private steadyMaxCooldown = STEADY_ABILITY.cooldownSec;
+  private steadyCooldown = 0;
+  private steadyActiveSec = 0;
+  private shieldMax = 0;
+  private shieldCharges = 0;
+  private shieldBlocksUsed = 0;
+  private invulnTimer = 0;
+  private lastMoveDir: -1 | 0 | 1 = 0;
+
+  private hookX = 195;
+  private hookY = 0; // world px below surface (0 = surface)
+  private hookVx = 0;
+  private targetX = 195;
+  private cameraY = -SURFACE_SCREEN_Y;
+  private hookCamOffset = 0.34;
+  private maxDepthReached = 0;
+  private reachedBottom = false;
+  private snapReason = '';
+  private snapLineTipY = 0;
+  private brokenHookVy = 0;
+  private brokenHookRot = 0;
+
+  private pointerActive = false;
+  private keys = new Set<string>();
+
+  private fish: DiveFish[] = [];
+  private attached: AttachedFish[] = [];
+  private pearls: DivePearl[] = [];
+  private hazards: DiveHazard[] = [];
+  private particles: DiveParticle[] = [];
+  private walls: WallBump[] = [];
+  private nextId = 1;
+
+  private catches: DiveCatchItem[] = [];
+  private pearlsCollected = 0;
+  private discoveredSet = new Set<string>();
+  private finished = false;
+  private onFinish: (result: DiveResult) => void;
+
+  constructor(onFinish: (result: DiveResult) => void) {
+    this.onFinish = onFinish;
+  }
+
+  resize(width: number, height: number): void {
+    this.width = Math.max(240, width);
+    this.height = Math.max(360, height);
+    this.hookX = Math.min(this.width - 34, Math.max(34, this.hookX));
+    this.targetX = Math.min(this.width - 34, Math.max(34, this.targetX));
+  }
+
+  start(zoneId: ZoneId, save: SaveState): void {
+    this.zoneId = zoneId;
+    this.phase = 'casting';
+    this.time = 0;
+    this.phaseTimer = 0.48;
+    this.hitstopTimer = 0;
+    this.shakeTimer = 0;
+    this.flashAlpha = 0;
+    this.shieldFlashAlpha = 0;
+    this.finished = false;
+    this.pointerActive = false;
+    this.keys.clear();
+
+    const zone = ZONE_MAP[zoneId];
+    this.playerLevel = save.level;
+    this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
+    this.maxLineDepth = Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line));
+    this.maxLinePx = this.maxLineDepth * PX_PER_METER;
+    this.hookCapacity = getHookCapacity(save.upgrades.hook);
+    this.steerMult = getSteerMult(save.upgrades.weight);
+
+    // Classic WoW level-gated kit
+    this.tugUnlocked = save.level >= TUG_ABILITY.unlockLevel;
+    this.tugMaxCooldown = TUG_ABILITY.cooldownSec;
+    this.tugCooldown = 0;
+    this.tugDashTimer = 0;
+    this.tugDashDir = 1;
+    this.steadyUnlocked = save.level >= STEADY_ABILITY.unlockLevel;
+    this.steadyMaxCooldown = STEADY_ABILITY.cooldownSec;
+    this.steadyCooldown = 0;
+    this.steadyActiveSec = 0;
+    this.shieldMax = getIronLeaderCharges(save.level);
+    this.shieldCharges = this.shieldMax;
+    this.shieldBlocksUsed = 0;
+    this.invulnTimer = 0;
+    this.lastMoveDir = 0;
+
+    this.hookX = this.width * 0.5;
+    this.hookY = -12;
+    this.hookVx = 0;
+    this.targetX = this.hookX;
+    this.cameraY = -SURFACE_SCREEN_Y;
+    this.hookCamOffset = 0.34;
+    this.maxDepthReached = 0;
+    this.reachedBottom = false;
+    this.snapReason = '';
+    this.brokenHookVy = 0;
+    this.brokenHookRot = 0;
+
+    this.fish = [];
+    this.attached = [];
+    this.pearls = [];
+    this.hazards = [];
+    this.particles = [];
+    this.walls = [];
+    this.catches = [];
+    this.pearlsCollected = 0;
+    this.discoveredSet = new Set(Object.keys(save.discoveries));
+
+    this.generateWaterColumn();
+    audio.playDiveStart();
+  }
+
+  getLiveStats(): DiveLiveStats {
+    return {
+      zoneId: this.zoneId,
+      phase: this.phase,
+      depth: Math.max(0, Math.round(this.hookY / PX_PER_METER)),
+      maxLineDepth: this.maxLineDepth,
+      pearls: this.pearlsCollected,
+      catches: this.catches.length,
+      hookCapacity: this.hookCapacity,
+      shieldCharges: this.shieldCharges,
+      shieldMax: this.shieldMax,
+      tugCooldown: Math.max(0, this.tugCooldown),
+      tugMaxCooldown: this.tugMaxCooldown,
+      tugUnlocked: this.tugUnlocked,
+      steadyCooldown: Math.max(0, this.steadyCooldown),
+      steadyMaxCooldown: this.steadyMaxCooldown,
+      steadyActiveSec: Math.max(0, this.steadyActiveSec),
+      steadyUnlocked: this.steadyUnlocked
+    };
+  }
+
+  triggerTug(): void {
+    if (!this.tugUnlocked || this.tugCooldown > 0) return;
+    if (this.phase !== 'descending' && this.phase !== 'reeling') return;
+
+    let dir: -1 | 1 = 1;
+    const dxToTarget = this.targetX - this.hookX;
+    if (Math.abs(dxToTarget) > 8) {
+      dir = dxToTarget >= 0 ? 1 : -1;
+    } else if (this.lastMoveDir !== 0) {
+      dir = this.lastMoveDir;
+    } else {
+      // No target or facing — snap away from the nearest hazard!
+      let nearestHz: DiveHazard | null = null;
+      let nearestDist = Infinity;
+      for (const hz of this.hazards) {
+        const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestHz = hz;
+        }
+      }
+      if (nearestHz) {
+        dir = nearestHz.x <= this.hookX ? 1 : -1;
+      } else {
+        dir = this.hookX <= this.width * 0.5 ? 1 : -1;
+      }
+    }
+
+    this.tugCooldown = this.tugMaxCooldown;
+    this.tugDashTimer = 0.22;
+    this.tugDashDir = dir;
+    this.lastMoveDir = dir;
+    const dashTarget = Math.min(this.width - 28, Math.max(28, this.hookX + dir * 108));
+    this.targetX = dashTarget;
+    this.hookVx = dir * 640;
+    this.shakeTimer = Math.max(this.shakeTimer, 0.09);
+
+    audio.playAbility();
+    this.particles.push({
+      x: this.hookX,
+      y: this.hookY,
+      vx: 0,
+      vy: 0,
+      size: 10,
+      color: '#b8f7ff',
+      alpha: 0.9,
+      life: 0.34,
+      maxLife: 0.34,
+      kind: 'ring'
+    });
+    for (let i = 0; i < 8; i++) {
+      this.particles.push({
+        x: this.hookX - dir * (4 + Math.random() * 14),
+        y: this.hookY + (Math.random() - 0.5) * 18,
+        vx: -dir * (70 + Math.random() * 110),
+        vy: -20 + (Math.random() - 0.5) * 50,
+        size: 2.4 + Math.random() * 3.2,
+        color: '#dffeff',
+        alpha: 0.85,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+        kind: 'bubble'
+      });
+    }
+    this.spawnText(this.hookX, this.hookY - 20, 'QUICK TUG!', '#a6f8ff');
+  }
+
+  triggerSteady(): void {
+    if (!this.steadyUnlocked || this.steadyCooldown > 0) return;
+    if (this.phase !== 'descending' && this.phase !== 'reeling') return;
+
+    this.steadyActiveSec = STEADY_DURATION_SEC;
+    this.steadyCooldown = this.steadyMaxCooldown;
+    audio.playAbility();
+    this.particles.push({
+      x: this.hookX,
+      y: this.hookY,
+      vx: 0,
+      vy: 0,
+      size: 16,
+      color: '#7ef3ff',
+      alpha: 0.9,
+      life: 0.5,
+      maxLife: 0.5,
+      kind: 'ring'
+    });
+    this.spawnBurst(this.hookX, this.hookY, '#99f7ff', 10);
+    this.spawnText(this.hookX, this.hookY - 22, 'STEADY LINE!', '#85f3ff');
+  }
+
+  reelNow(): void {
+    if (this.phase === 'descending') {
+      this.beginReeling(false);
+    }
+  }
+
+  handlePointerDown(x: number): void {
+    this.pointerActive = true;
+    this.targetX = Math.min(this.width - 30, Math.max(30, x));
+  }
+
+  handlePointerMove(x: number): void {
+    if (!this.pointerActive) return;
+    this.targetX = Math.min(this.width - 30, Math.max(30, x));
+  }
+
+  handlePointerUp(): void {
+    this.pointerActive = false;
+  }
+
+  handleKeyDown(key: string): void {
+    const lower = key.toLowerCase();
+    const isFresh = !this.keys.has(lower);
+    this.keys.add(lower);
+    if (!isFresh) return;
+    if (key === ' ') {
+      this.triggerTug();
+    } else if (lower === 'e' || lower === 'q') {
+      this.triggerSteady();
+    }
+  }
+
+  handleKeyUp(key: string): void {
+    this.keys.delete(key.toLowerCase());
+  }
+
+  private pickSpeciesForDepth(zoneDepthFrac: number): FishSpecies | null {
+    const list = getZoneSpecies(this.zoneId).filter((s) => zoneDepthFrac >= s.diveDepthMin);
+    if (list.length === 0) return null;
+
+    const weights: Record<Rarity, number> = {
+      common: Math.max(26, RARITY_META.common.weight - zoneDepthFrac * 26),
+      uncommon: RARITY_META.uncommon.weight + zoneDepthFrac * 10,
+      rare: RARITY_META.rare.weight + zoneDepthFrac * 12,
+      mythic: RARITY_META.mythic.weight + zoneDepthFrac * 6
+    };
+
+    let total = 0;
+    const pool = list.map((s) => {
+      const w = weights[s.rarity];
+      total += w;
+      return { s, w };
+    });
+    let r = Math.random() * total;
+    for (const item of pool) {
+      r -= item.w;
+      if (r <= 0) return item.s;
+    }
+    return list[0];
+  }
+
+  private generateWaterColumn(): void {
+    const zone = ZONE_MAP[this.zoneId];
+    const maxGeneratePx = zone.maxDepthMeters * PX_PER_METER;
+    const safeTopPx = 4.2 * PX_PER_METER; // Grace stretch near surface
+    const step = 126;
+
+    for (let y = safeTopPx; y < maxGeneratePx + 180; y += step) {
+      const bandFrac = Math.min(1, y / maxGeneratePx);
+
+      // Decorative canyon walls
+      this.walls.push({
+        side: 'left',
+        y: y + Math.random() * 28,
+        w: 20 + Math.random() * 34,
+        h: 76 + Math.random() * 68,
+        hue: Math.random()
+      });
+      this.walls.push({
+        side: 'right',
+        y: y + Math.random() * 28,
+        w: 20 + Math.random() * 34,
+        h: 76 + Math.random() * 68,
+        hue: Math.random()
+      });
+
+      // Scarce, meaningful fish spawns (usually 0–1 per band, never a crowded soup!)
+      const fishChance = 0.72;
+      if (Math.random() < fishChance && y <= maxGeneratePx) {
+        const sp = this.pickSpeciesForDepth(bandFrac);
+        if (sp) {
+          const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+          const sizeFactor = Math.round((0.88 + Math.random() * 0.34) * 100) / 100;
+          const x = 48 + Math.random() * Math.max(80, this.width - 96);
+          const isNew = !this.discoveredSet.has(sp.id);
+          this.fish.push({
+            id: this.nextId++,
+            species: sp,
+            sizeFactor,
+            x,
+            y: y + (Math.random() - 0.5) * 48,
+            vx: facing * (46 + Math.random() * 38) * sp.speed,
+            facing,
+            phase: Math.random() * Math.PI * 2,
+            isNew,
+            shimmerPhase: Math.random() * Math.PI * 2,
+            bounceCooldown: 0
+          });
+        }
+      }
+
+      // Scattered pearls along the column
+      if (Math.random() < 0.42 && y <= maxGeneratePx) {
+        const golden = Math.random() < 0.14 + bandFrac * 0.22;
+        const val = Math.max(2, Math.round((golden ? 8 : 3) * zone.pearlMultiplier));
+        this.pearls.push({
+          id: this.nextId++,
+          kind: golden ? 'gold_pearl' : 'pearl',
+          x: 52 + Math.random() * Math.max(80, this.width - 104),
+          y: y + (Math.random() - 0.5) * 52,
+          value: val,
+          phase: Math.random() * Math.PI * 2,
+          radius: golden ? 10 : 8
+        });
+      }
+
+      // Fair, high-contrast line-snapping hazards!
+      const hazChance = Math.min(0.84, zone.hazardDensity * (0.65 + bandFrac * 0.45));
+      if (y > 6.5 * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
+        let kind: 'jelly' | 'urchin' | 'barracuda' = 'jelly';
+        if (zone.hazardType === 'urchin') {
+          kind = Math.random() < 0.72 ? 'urchin' : 'jelly';
+        } else if (zone.hazardType === 'jelly_shark') {
+          kind = Math.random() < 0.46 ? 'barracuda' : Math.random() < 0.55 ? 'urchin' : 'jelly';
+        } else if (zone.hazardType === 'deep_mix') {
+          const roll = Math.random();
+          kind = roll < 0.42 ? 'barracuda' : roll < 0.74 ? 'urchin' : 'jelly';
+        }
+
+        const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+        const hx = 62 + Math.random() * Math.max(80, this.width - 124);
+        this.hazards.push({
+          id: this.nextId++,
+          kind,
+          x: hx,
+          baseX: hx,
+          y: y + (Math.random() - 0.5) * 44,
+          vx: kind === 'barracuda' ? facing * (95 + Math.random() * 45) : 0,
+          facing,
+          phase: Math.random() * Math.PI * 2,
+          radius: kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
+          speed: kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
+        });
+      }
+    }
+
+    // Guarantee enticing deeper silhouettes just below MAX LINE when line hasn't mastered this zone!
+    if (this.maxLineDepth < zone.maxDepthMeters) {
+      const deeperPool = getZoneSpecies(this.zoneId)
+        .slice()
+        .sort((a, b) => b.diveDepthMin - a.diveDepthMin);
+      const teaseOffsets = [56, 124, 194];
+      for (let i = 0; i < teaseOffsets.length; i++) {
+        const ty = this.maxLinePx + teaseOffsets[i];
+        if (ty >= maxGeneratePx) break;
+        const sp = deeperPool[Math.min(deeperPool.length - 1, i)];
+        if (!sp) continue;
+        const facing: 1 | -1 = i % 2 === 0 ? 1 : -1;
+        this.fish.push({
+          id: this.nextId++,
+          species: sp,
+          sizeFactor: Math.round((0.96 + (2 - i) * 0.08) * 100) / 100,
+          x: 64 + Math.random() * Math.max(80, this.width - 128),
+          y: ty,
+          vx: facing * (34 + Math.random() * 24) * sp.speed,
+          facing,
+          phase: Math.random() * Math.PI * 2,
+          isNew: !this.discoveredSet.has(sp.id),
+          shimmerPhase: Math.random() * Math.PI * 2,
+          bounceCooldown: 0
+        });
+      }
+    }
+  }
+
+  private beginReeling(reachedBottom: boolean): void {
+    if (this.phase !== 'descending') return;
+    this.phase = 'reeling';
+    this.reachedBottom = this.reachedBottom || reachedBottom;
+    this.shakeTimer = Math.max(this.shakeTimer, 0.14);
+    audio.playReelFlip();
+    if (reachedBottom) {
+      this.spawnText(this.hookX, this.hookY - 18, 'MAX LINE!', '#ffe37a');
+    } else {
+      this.spawnText(this.hookX, this.hookY - 18, 'REELING!', '#8ff7ff');
+    }
+  }
+
+  private triggerLineSnap(reason: string): void {
+    if (this.phase === 'snapped' || this.phase === 'surfaced') return;
+    this.phase = 'snapped';
+    this.phaseTimer = 0.9;
+    this.snapReason = reason;
+    this.snapLineTipY = this.hookY - 10;
+    this.brokenHookVy = -70;
+    this.shakeTimer = 0.42;
+    this.flashAlpha = 0.6;
+    audio.playLineSnap();
+
+    this.spawnBurst(this.hookX, this.hookY, '#ff8599', 16);
+    this.spawnText(this.hookX, this.hookY - 22, 'LINE SNAPPED!', '#ff96a8');
+  }
+
+  private attachFish(f: DiveFish): void {
+    const idx = this.attached.length;
+    const angle = (idx % 2 === 0 ? -1 : 1) * (0.28 + idx * 0.08);
+    this.attached.push({
+      species: f.species,
+      sizeFactor: f.sizeFactor,
+      isNew: f.isNew,
+      offsetX: (idx % 2 === 0 ? -1 : 1) * (6 + (idx % 3) * 5),
+      offsetY: 16 + idx * 9,
+      angle,
+      phase: Math.random() * Math.PI * 2
+    });
+    this.discoveredSet.add(f.species.id);
+    const xpEarned = Math.round(f.species.xpValue * (f.isNew ? 1.6 : 1));
+    this.catches.push({
+      speciesId: f.species.id,
+      sizeFactor: f.sizeFactor,
+      isNew: f.isNew,
+      xpEarned,
+      addedToTank: false,
+      stored: false
+    });
+    this.hitstopTimer = 0.048;
+    audio.playCatch(f.species.rarity, f.isNew);
+    this.spawnBurst(
+      f.x,
+      f.y,
+      f.isNew ? '#ffe985' : RARITY_META[f.species.rarity].color,
+      f.species.rarity === 'mythic' ? 16 : 9
+    );
+    this.spawnText(
+      f.x,
+      f.y - 16,
+      f.isNew ? `NEW! ${f.species.name} (+${xpEarned}xp)` : `${f.species.name} (+${xpEarned}xp)`,
+      f.isNew ? '#ffe87a' : '#ffffff'
+    );
+  }
+
+  update(dt: number): void {
+    if (this.finished) return;
+    this.time += dt;
+    this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.4);
+    this.shieldFlashAlpha = Math.max(0, this.shieldFlashAlpha - dt * 1.8);
+    this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    this.tugCooldown = Math.max(0, this.tugCooldown - dt);
+    this.steadyCooldown = Math.max(0, this.steadyCooldown - dt);
+    this.steadyActiveSec = Math.max(0, this.steadyActiveSec - dt);
+    this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer -= dt;
+      return;
+    }
+
+    // Update ambient swimming fish & hazards (slowed by Steady Line!)
+    const worldDt = this.steadyActiveSec > 0 ? dt * STEADY_TIME_SCALE : dt;
+    this.updateEntities(worldDt);
+    this.updateParticles(dt);
+
+    // Phase state machine
+    if (this.phase === 'casting') {
+      this.phaseTimer -= dt;
+      const t = 1 - Math.max(0, this.phaseTimer / 0.48);
+      this.hookY = -60 + Math.pow(t, 1.55) * 78;
+      this.cameraY = -SURFACE_SCREEN_Y;
+      if (this.phaseTimer <= 0) {
+        this.phase = 'descending';
+        this.spawnSplash(this.hookX, 0, 12);
+      }
+      return;
+    }
+
+    if (this.phase === 'snapped') {
+      this.phaseTimer -= dt;
+      this.snapLineTipY -= 380 * dt; // Recoiling snapped line whips upward!
+      this.brokenHookVy += 260 * dt;
+      this.hookY += this.brokenHookVy * dt;
+      this.brokenHookRot += 4.5 * dt;
+      for (const af of this.attached) {
+        af.offsetY += 65 * dt;
+        af.offsetX += (af.offsetX >= 0 ? 1 : -1) * 45 * dt;
+        af.phase += dt * 10;
+      }
+      if (this.phaseTimer <= 0) {
+        this.finished = true;
+        const pityXp = Math.max(4, Math.round(this.maxDepthReached * 0.2));
+        this.onFinish({
+          zoneId: this.zoneId,
+          maxDepth: Math.round(this.maxDepthReached),
+          maxLineDepth: this.maxLineDepth,
+          pearlsCollected: 0,
+          bonusPearls: 0,
+          xpGained: pityXp,
+          catches: [],
+          snapped: true,
+          snapReason: this.snapReason,
+          reachedBottom: this.reachedBottom,
+          shieldBlocksUsed: this.shieldBlocksUsed
+        });
+      }
+      return;
+    }
+
+    // Horizontal steering (drag / mouse / A-D / arrows) — heavy at Lv 1, razor sharp at max!
+    let kx = 0;
+    if (this.keys.has('arrowleft') || this.keys.has('a')) kx -= 1;
+    if (this.keys.has('arrowright') || this.keys.has('d')) kx += 1;
+    if (kx !== 0) {
+      this.lastMoveDir = kx > 0 ? 1 : -1;
+      this.targetX = Math.min(this.width - 28, Math.max(28, this.hookX + kx * 260 * this.steerMult * dt));
+    }
+
+    if (this.tugDashTimer > 0) {
+      this.tugDashTimer = Math.max(0, this.tugDashTimer - dt);
+      const dashSpeed = 480;
+      this.hookVx = this.tugDashDir * dashSpeed;
+      this.hookX += this.hookVx * dt;
+      if (Math.random() < 0.85) {
+        this.particles.push({
+          x: this.hookX - this.tugDashDir * 6,
+          y: this.hookY + (Math.random() - 0.5) * 14,
+          vx: -this.tugDashDir * 40,
+          vy: -25 - Math.random() * 20,
+          size: 2.2 + Math.random() * 2.4,
+          color: '#c4faff',
+          alpha: 0.72,
+          life: 0.36,
+          maxLife: 0.36,
+          kind: 'bubble'
+        });
+      }
+    } else {
+      const dx = this.targetX - this.hookX;
+      if (Math.abs(dx) > 10 && kx === 0) {
+        this.lastMoveDir = dx > 0 ? 1 : -1;
+      }
+      const response = (this.phase === 'descending' ? 10.5 : 9.2) * this.steerMult;
+      const targetVx = dx * response;
+      const inertia = Math.min(1, dt * (5.5 + Math.max(0, this.steerMult - 0.68) * 14));
+      this.hookVx += (targetVx - this.hookVx) * inertia;
+      this.hookX += this.hookVx * dt;
+    }
+    this.hookX = Math.min(this.width - 28, Math.max(28, this.hookX));
+
+    // Vertical movement by phase
+    if (this.phase === 'descending') {
+      const sinkSpeed = 192 + Math.min(82, (this.hookY / PX_PER_METER) * 1.15);
+      this.hookY += sinkSpeed * dt;
+      this.maxDepthReached = Math.max(this.maxDepthReached, this.hookY / PX_PER_METER);
+
+      // Trail bubbles behind sinking hook
+      if (Math.random() < 0.45) {
+        this.particles.push({
+          x: this.hookX + (Math.random() - 0.5) * 8,
+          y: this.hookY - 6,
+          vx: (Math.random() - 0.5) * 16,
+          vy: -36 - Math.random() * 24,
+          size: 2 + Math.random() * 2.5,
+          color: '#e6ffff',
+          alpha: 0.55,
+          life: 0.65,
+          maxLife: 0.65,
+          kind: 'bubble'
+        });
+      }
+
+      if (this.hookY >= this.maxLinePx) {
+        this.hookY = this.maxLinePx;
+        this.beginReeling(true);
+      }
+
+      // Smoothly track hook in upper-third so player reads hazards below
+      this.hookCamOffset += (0.34 - this.hookCamOffset) * Math.min(1, 5 * dt);
+    } else if (this.phase === 'reeling') {
+      const reelSpeed = 235 + Math.min(70, (this.steerMult - 1) * 80);
+      this.hookY -= reelSpeed * dt;
+
+      if (Math.random() < 0.5) {
+        this.particles.push({
+          x: this.hookX + (Math.random() - 0.5) * 12,
+          y: this.hookY + 8,
+          vx: (Math.random() - 0.5) * 18,
+          vy: 30 + Math.random() * 22,
+          size: 2 + Math.random() * 2.8,
+          color: '#d8fbff',
+          alpha: 0.52,
+          life: 0.55,
+          maxLife: 0.55,
+          kind: 'bubble'
+        });
+      }
+
+      // Shift camera so hook sits lower-third — player sees everything ABOVE!
+      this.hookCamOffset += (0.68 - this.hookCamOffset) * Math.min(1, 4.5 * dt);
+
+      if (this.hookY <= 0) {
+        this.hookY = 0;
+        this.phase = 'surfaced';
+        this.finished = true;
+        this.spawnSplash(this.hookX, 0, 14);
+        const zone = ZONE_MAP[this.zoneId];
+        const bonusPearls = this.catches.length > 0
+          ? Math.round((this.reachedBottom ? 8 : 3) * zone.pearlMultiplier * this.pearlBonusMult)
+          : 0;
+        const catchXp = this.catches.reduce((sum, c) => sum + c.xpEarned, 0);
+        const depthBonusXp = Math.round(this.maxDepthReached * 0.6);
+        audio.playSurface();
+        this.onFinish({
+          zoneId: this.zoneId,
+          maxDepth: Math.round(this.maxDepthReached),
+          maxLineDepth: this.maxLineDepth,
+          pearlsCollected: this.pearlsCollected,
+          bonusPearls,
+          xpGained: catchXp + depthBonusXp,
+          catches: this.catches,
+          snapped: false,
+          reachedBottom: this.reachedBottom,
+          shieldBlocksUsed: this.shieldBlocksUsed
+        });
+        return;
+      }
+    }
+
+    // Smooth camera tracking clamped at surface
+    const desiredCamY = Math.max(-SURFACE_SCREEN_Y, this.hookY - this.height * this.hookCamOffset);
+    this.cameraY += (desiredCamY - this.cameraY) * Math.min(1, 10 * dt);
+
+    // Animate dangling fish attached to hook
+    for (const af of this.attached) {
+      af.phase += dt * 11;
+    }
+
+    // Check tight skill-based collisions!
+    this.checkCollisions();
+  }
+
+  private updateEntities(dt: number): void {
+    const canFlee =
+      this.steadyActiveSec <= 0 && (this.phase === 'descending' || this.phase === 'reeling');
+
+    for (const f of this.fish) {
+      f.phase += dt * (5.6 + Math.abs(f.vx) * 0.06);
+      f.shimmerPhase += dt * 3.8;
+      f.bounceCooldown = Math.max(0, f.bounceCooldown - dt);
+
+      // Evasive rare/mythic fish subtly dart away horizontally when hook approaches!
+      const baseSpeed = 62 * f.species.speed;
+      if (canFlee && f.species.fleeStrength > 0.2) {
+        const d = Math.hypot(f.x - this.hookX, f.y - this.hookY);
+        if (d < 115) {
+          const awayDir = f.x >= this.hookX ? 1 : -1;
+          f.vx += awayDir * f.species.fleeStrength * 110 * dt;
+          const maxSpd = (140 + f.species.fleeStrength * 130) * f.species.speed;
+          f.vx = Math.max(-maxSpd, Math.min(maxSpd, f.vx));
+          if (Math.random() < 0.09) {
+            this.particles.push({
+              x: f.x - awayDir * 8,
+              y: f.y + (Math.random() - 0.5) * 6,
+              vx: -awayDir * 14,
+              vy: -26,
+              size: 1.8 + Math.random() * 1.8,
+              color: '#dff8ff',
+              alpha: 0.45,
+              life: 0.38,
+              maxLife: 0.38,
+              kind: 'bubble'
+            });
+          }
+        } else if (Math.abs(f.vx) > baseSpeed * 1.25) {
+          const dir = f.vx >= 0 ? 1 : -1;
+          f.vx += (dir * baseSpeed - f.vx) * Math.min(1, dt * 1.8);
+        }
+      } else if (Math.abs(f.vx) > baseSpeed * 1.25) {
+        const dir = f.vx >= 0 ? 1 : -1;
+        f.vx += (dir * baseSpeed - f.vx) * Math.min(1, dt * 1.8);
+      }
+
+      f.x += f.vx * dt;
+      if (f.x < 34) {
+        f.x = 34;
+        f.vx = Math.abs(f.vx);
+      } else if (f.x > this.width - 34) {
+        f.x = this.width - 34;
+        f.vx = -Math.abs(f.vx);
+      }
+      f.facing = f.vx >= 0 ? 1 : -1;
+    }
+
+    for (const p of this.pearls) {
+      p.phase += dt * 3.2;
+    }
+
+    for (const hz of this.hazards) {
+      hz.phase += dt * 2.4 * hz.speed;
+      if (hz.kind === 'jelly') {
+        hz.x = hz.baseX + Math.sin(hz.phase * 0.7) * 42;
+      } else if (hz.kind === 'barracuda') {
+        hz.x += hz.vx * dt;
+        if (hz.x < 34) {
+          hz.x = 34;
+          hz.vx = Math.abs(hz.vx);
+        } else if (hz.x > this.width - 34) {
+          hz.x = this.width - 34;
+          hz.vx = -Math.abs(hz.vx);
+        }
+        hz.facing = hz.vx >= 0 ? 1 : -1;
+      }
+    }
+  }
+
+  private checkCollisions(): void {
+    const hookR = 13;
+
+    // 1. Hazards — SNAP the line! (Or Iron Leader absorbs a hit!)
+    if (this.invulnTimer <= 0) {
+      for (let i = this.hazards.length - 1; i >= 0; i--) {
+        const hz = this.hazards[i];
+        const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
+        if (d < hz.radius + hookR - 2) {
+          if (this.shieldCharges > 0) {
+            this.shieldCharges -= 1;
+            this.shieldBlocksUsed += 1;
+            this.invulnTimer = INVULN_AFTER_BLOCK_SEC;
+            this.hitstopTimer = 0.055;
+            this.shakeTimer = Math.max(this.shakeTimer, 0.24);
+            this.shieldFlashAlpha = 0.34;
+            audio.playShieldBlock();
+            this.particles.push({
+              x: this.hookX,
+              y: this.hookY,
+              vx: 0,
+              vy: 0,
+              size: 14,
+              color: '#80dcff',
+              alpha: 0.95,
+              life: 0.42,
+              maxLife: 0.42,
+              kind: 'ring'
+            });
+            this.spawnBurst(hz.x, hz.y, '#8fd8ff', 14);
+            this.spawnText(this.hookX, this.hookY - 22, 'BLOCKED!', '#7ce0ff');
+            this.hazards.splice(i, 1);
+            return;
+          }
+
+          const label =
+            hz.kind === 'barracuda'
+              ? 'Snapped by a Barracuda!'
+              : hz.kind === 'urchin'
+                ? 'Cut on a Spiky Urchin!'
+                : 'Zapped by an Electric Jelly!';
+          this.triggerLineSnap(label);
+          return;
+        }
+      }
+    }
+
+    // 2. Pearls (tight crisp pickup)
+    for (let i = this.pearls.length - 1; i >= 0; i--) {
+      const p = this.pearls[i];
+      if (Math.hypot(p.x - this.hookX, p.y - this.hookY) < p.radius + hookR + 6) {
+        const gained = Math.max(1, Math.round(p.value * this.pearlBonusMult));
+        this.pearlsCollected += gained;
+        audio.playPearl(p.kind === 'gold_pearl' ? 4 : 1);
+        this.spawnBurst(p.x, p.y, p.kind === 'gold_pearl' ? '#ffe37a' : '#e0faff', 6);
+        this.spawnText(p.x, p.y - 10, `+${gained}`, p.kind === 'gold_pearl' ? '#ffe37a' : '#ffffff');
+        this.pearls.splice(i, 1);
+      }
+    }
+
+    // 3. Fish collisions (tight hitbox — no huge magnet!)
+    for (let i = this.fish.length - 1; i >= 0; i--) {
+      const f = this.fish[i];
+      const hitR = f.species.baseSize * f.sizeFactor * 0.7 + hookR;
+      const d = Math.hypot(f.x - this.hookX, f.y - this.hookY);
+      if (d >= hitR) continue;
+
+      if (this.phase === 'descending') {
+        // Snagging a fish on the way down hooks it and starts reeling up!
+        if (this.hookY > 3.2 * PX_PER_METER) {
+          this.attachFish(f);
+          this.fish.splice(i, 1);
+          this.beginReeling(false);
+          return;
+        }
+      } else if (this.phase === 'reeling') {
+        if (this.catches.length < this.hookCapacity) {
+          this.attachFish(f);
+          this.fish.splice(i, 1);
+        } else if (f.bounceCooldown <= 0) {
+          f.bounceCooldown = 0.65;
+          f.vx = -f.vx;
+          audio.playHookFull();
+          this.spawnText(this.hookX, this.hookY - 18, 'HOOK FULL', '#ffd470');
+        }
+      }
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.life -= dt;
+      if (pt.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      if (pt.kind === 'drop') {
+        pt.vy += 260 * dt;
+      } else if (pt.kind === 'ring') {
+        pt.size += dt * 95;
+      }
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.alpha = Math.min(1, (pt.life / pt.maxLife) * 1.35);
+    }
+  }
+
+  private spawnBurst(x: number, y: number, color: string, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 95;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        size: 2.5 + Math.random() * 3,
+        color,
+        alpha: 1,
+        life: 0.45 + Math.random() * 0.3,
+        maxLife: 0.75,
+        kind: 'sparkle'
+      });
+    }
+  }
+
+  private spawnSplash(x: number, y: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 16,
+        y,
+        vx: (Math.random() - 0.5) * 130,
+        vy: -70 - Math.random() * 95,
+        size: 3 + Math.random() * 3.5,
+        color: '#e8ffff',
+        alpha: 0.9,
+        life: 0.45 + Math.random() * 0.25,
+        maxLife: 0.7,
+        kind: 'drop'
+      });
+    }
+  }
+
+  private spawnText(x: number, y: number, text: string, color: string): void {
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: -38,
+      size: 14,
+      color,
+      alpha: 1,
+      life: 0.95,
+      maxLife: 0.95,
+      kind: 'text',
+      text
+    });
+  }
+
+  render(ctx: CanvasRenderingContext2D): void {
+    const w = this.width;
+    const h = this.height;
+    const zone = ZONE_MAP[this.zoneId];
+    const surfaceSY = -this.cameraY;
+    const depthFrac = Math.max(0, Math.min(1, this.cameraY / (zone.maxDepthMeters * PX_PER_METER)));
+
+    ctx.save();
+    if (this.shakeTimer > 0) {
+      const mag = this.shakeTimer * 22;
+      ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    }
+
+    // 1. Water column background
+    const wg = ctx.createLinearGradient(0, 0, 0, h);
+    wg.addColorStop(0, depthFrac < 0.45 ? zone.topColor : zone.midColor);
+    wg.addColorStop(0.55, zone.midColor);
+    wg.addColorStop(1, zone.deepColor);
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Sky + cozy pier & fishing rod above the waterline
+    if (surfaceSY > -40) {
+      const skyG = ctx.createLinearGradient(0, 0, 0, Math.max(10, surfaceSY));
+      skyG.addColorStop(0, '#6ed0eb');
+      skyG.addColorStop(0.7, '#b5ecf5');
+      skyG.addColorStop(1, '#ffefd1');
+      ctx.fillStyle = skyG;
+      ctx.fillRect(0, 0, w, Math.max(0, surfaceSY + 6));
+
+      // Warm sun glow
+      const sunX = w * 0.78;
+      const sunY = surfaceSY - 96;
+      const sunG = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 72);
+      sunG.addColorStop(0, 'rgba(255, 250, 214, 0.95)');
+      sunG.addColorStop(1, 'rgba(255, 240, 180, 0)');
+      ctx.fillStyle = sunG;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 72, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cozy wooden fishing boat bow & rod
+      this.drawBoatAndRod(ctx, surfaceSY);
+
+      // Animated shimmering wave crest
+      ctx.save();
+      ctx.fillStyle = zone.topColor;
+      ctx.beginPath();
+      ctx.moveTo(0, surfaceSY + 18);
+      for (let x = 0; x <= w; x += 18) {
+        const wy = surfaceSY + Math.sin(x * 0.04 + this.time * 2.8) * 4;
+        ctx.lineTo(x, wy);
+      }
+      ctx.lineTo(w, surfaceSY + 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Soft sunbeam shafts below surface
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const bx = w * (0.2 + i * 0.3) + Math.sin(this.time * 0.5 + i) * 18;
+      const g = ctx.createLinearGradient(bx, Math.max(0, surfaceSY), bx, h * 0.85);
+      g.addColorStop(0, zone.lightColor);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.globalAlpha = Math.max(0.2, 1 - depthFrac * 0.65);
+      ctx.beginPath();
+      ctx.moveTo(bx - 18, Math.max(0, surfaceSY));
+      ctx.lineTo(bx + 18, Math.max(0, surfaceSY));
+      ctx.lineTo(bx + 76, h * 0.88);
+      ctx.lineTo(bx - 52, h * 0.88);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 4. Max-line-depth horizontal guide rope marker!
+    const maxLineSY = this.maxLinePx - this.cameraY;
+    if (maxLineSY > -20 && maxLineSY < h + 20) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 224, 128, 0.6)';
+      ctx.setLineDash([8, 8]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, maxLineSY);
+      ctx.lineTo(w, maxLineSY);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 232, 148, 0.9)';
+      ctx.font = '700 11px Fredoka, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`MAX LINE ${this.maxLineDepth}m`, w - 12, maxLineSY - 7);
+      ctx.restore();
+    }
+
+    // 5. Parallax side canyon walls
+    ctx.save();
+    for (const wall of this.walls) {
+      const wy = wall.y - this.cameraY;
+      if (wy > h + 80 || wy + wall.h < -80) continue;
+      ctx.fillStyle = wall.hue > 0.5 ? zone.wallColor : zone.wallHighlight;
+      ctx.globalAlpha = wall.hue > 0.5 ? 0.88 : 0.35;
+      ctx.beginPath();
+      if (wall.side === 'left') {
+        ctx.moveTo(0, wy);
+        ctx.quadraticCurveTo(wall.w * 1.15, wy + wall.h * 0.5, 0, wy + wall.h);
+      } else {
+        ctx.moveTo(w, wy);
+        ctx.quadraticCurveTo(w - wall.w * 1.15, wy + wall.h * 0.5, w, wy + wall.h);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 6. Pearls
+    for (const p of this.pearls) {
+      const sy = p.y - this.cameraY;
+      if (sy < -30 || sy > h + 30) continue;
+      const pulse = 1 + Math.sin(p.phase) * 0.1;
+      const isGold = p.kind === 'gold_pearl';
+      ctx.save();
+      const g = ctx.createRadialGradient(p.x, sy, 1, p.x, sy, p.radius * 2 * pulse);
+      g.addColorStop(0, isGold ? 'rgba(255, 224, 102, 0.7)' : 'rgba(220, 255, 255, 0.55)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, sy, p.radius * 2 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      const pg = ctx.createRadialGradient(p.x - 2, sy - 2, 1, p.x, sy, p.radius);
+      pg.addColorStop(0, isGold ? '#fffce0' : '#ffffff');
+      pg.addColorStop(0.55, isGold ? '#ffd452' : '#d9f5ff');
+      pg.addColorStop(1, isGold ? '#c97c1e' : '#79bfd4');
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.arc(p.x, sy, p.radius * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 7. Swimming fish (fish below MAX LINE tease as mysterious glowing shadows!)
+    for (const f of this.fish) {
+      const sy = f.y - this.cameraY;
+      if (sy < -70 || sy > h + 70) continue;
+      const isOutOfReach = this.maxLineDepth < zone.maxDepthMeters && f.y > this.maxLinePx;
+
+      if (isOutOfReach) {
+        ctx.save();
+        const sg = ctx.createRadialGradient(f.x, sy, 4, f.x, sy, f.species.baseSize * f.sizeFactor * 1.9);
+        sg.addColorStop(0, 'rgba(6, 18, 34, 0.55)');
+        sg.addColorStop(0.55, 'rgba(130, 224, 255, 0.22)');
+        sg.addColorStop(1, 'rgba(130, 224, 255, 0)');
+        ctx.fillStyle = sg;
+        ctx.beginPath();
+        ctx.arc(f.x, sy, f.species.baseSize * f.sizeFactor * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.44 + Math.sin(f.shimmerPhase) * 0.08;
+        drawFish(ctx, f.species, {
+          x: f.x,
+          y: sy,
+          scale: f.sizeFactor,
+          facing: f.facing,
+          phase: f.phase,
+          glowBoost: 0.45
+        });
+        ctx.globalAlpha = 0.78;
+        const ty = sy - f.species.baseSize * f.sizeFactor - 12 + Math.sin(f.shimmerPhase) * 2;
+        ctx.font = '700 10px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(6, 16, 30, 0.8)';
+        ctx.lineWidth = 2.8;
+        ctx.strokeText('↓ DEEPER', f.x, ty);
+        ctx.fillStyle = '#ffd985';
+        ctx.fillText('↓ DEEPER', f.x, ty);
+        ctx.restore();
+        continue;
+      }
+
+      drawFish(ctx, f.species, {
+        x: f.x,
+        y: sy,
+        scale: f.sizeFactor,
+        facing: f.facing,
+        phase: f.phase,
+        glowBoost: f.isNew ? 0.5 + Math.sin(f.shimmerPhase) * 0.2 : f.species.rarity === 'mythic' ? 0.55 : 0
+      });
+      if (f.isNew) {
+        ctx.save();
+        const ty = sy - f.species.baseSize * f.sizeFactor - 13 + Math.sin(f.shimmerPhase) * 2;
+        ctx.font = '700 10px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(8, 22, 36, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.strokeText('★ NEW', f.x, ty);
+        ctx.fillStyle = '#ffe97a';
+        ctx.fillText('★ NEW', f.x, ty);
+        ctx.restore();
+      }
+    }
+
+    // 8. High-contrast danger hazards
+    for (const hz of this.hazards) {
+      const sy = hz.y - this.cameraY;
+      if (sy < -60 || sy > h + 60) continue;
+      this.drawHazard(ctx, hz, sy);
+    }
+
+    // 9. Fishing line tethered from rod tip down to hook!
+    const rodTipX = w * 0.5 + Math.sin(this.time * 2) * 2;
+    const rodTipY = surfaceSY - 72;
+    const hookSY = this.hookY - this.cameraY;
+    const lineEndY = this.phase === 'snapped' ? this.snapLineTipY - this.cameraY : hookSY - 12;
+
+    ctx.save();
+    ctx.strokeStyle = this.phase === 'snapped' ? '#ff96a8' : 'rgba(240, 252, 255, 0.88)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(rodTipX, Math.min(rodTipY, -8));
+    if (surfaceSY > 0) {
+      ctx.moveTo(rodTipX, rodTipY);
+    }
+    const ctrlX = (this.hookX + rodTipX) * 0.5 - this.hookVx * 0.08;
+    const ctrlY = (Math.max(-20, rodTipY) + lineEndY) * 0.5;
+    ctx.quadraticCurveTo(ctrlX, ctrlY, this.hookX, lineEndY);
+    ctx.stroke();
+    ctx.restore();
+
+    // 10. Caught fish dangling from the hook!
+    for (const af of this.attached) {
+      drawFish(ctx, af.species, {
+        x: this.hookX + af.offsetX,
+        y: hookSY + af.offsetY,
+        scale: af.sizeFactor * 0.86,
+        facing: af.offsetX >= 0 ? 1 : -1,
+        tilt: af.angle + Math.sin(af.phase) * 0.25,
+        phase: af.phase
+      });
+    }
+
+    // 11. Metallic Weighted J-Hook
+    this.drawHook(ctx, this.hookX, hookSY);
+
+    // 12. Particles & floating labels
+    for (const pt of this.particles) {
+      const py = pt.y - this.cameraY;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, pt.alpha));
+      if (pt.kind === 'bubble') {
+        ctx.strokeStyle = pt.color;
+        ctx.fillStyle = 'rgba(225,252,255,0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(pt.x, py, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (pt.kind === 'sparkle' || pt.kind === 'drop') {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, py, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'ring') {
+        ctx.strokeStyle = pt.color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(pt.x, py, pt.size, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'text' && pt.text) {
+        ctx.font = '700 14px Fredoka, Nunito, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 3.6;
+        ctx.strokeStyle = 'rgba(6, 20, 36, 0.85)';
+        ctx.strokeText(pt.text, pt.x, py);
+        ctx.fillStyle = pt.color;
+        ctx.fillText(pt.text, pt.x, py);
+      }
+      ctx.restore();
+    }
+
+    // Dreamy cyan time-slow vignette tint while Steady Line is active!
+    if (this.steadyActiveSec > 0) {
+      const fade = Math.min(1, this.steadyActiveSec / 0.45);
+      const vg = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.22, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+      vg.addColorStop(0, `rgba(92, 232, 255, ${0.06 * fade})`);
+      vg.addColorStop(1, `rgba(18, 175, 220, ${0.28 * fade})`);
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Subtle metallic blue shield-block flash
+    if (this.shieldFlashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(110, 214, 255, ${this.shieldFlashAlpha})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Subtle red snap flash
+    if (this.flashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 76, 108, ${this.flashAlpha})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    ctx.restore();
+  }
+
+  private drawBoatAndRod(ctx: CanvasRenderingContext2D, surfaceSY: number): void {
+    const bx = this.width * 0.28;
+    const by = surfaceSY - 6 + Math.sin(this.time * 2.1) * 3;
+    ctx.save();
+
+    // Cute wooden skiff hull
+    ctx.fillStyle = '#9c5c39';
+    ctx.beginPath();
+    ctx.moveTo(bx - 56, by - 14);
+    ctx.lineTo(bx + 54, by - 12);
+    ctx.lineTo(bx + 36, by + 10);
+    ctx.lineTo(bx - 42, by + 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#c47d51';
+    ctx.fillRect(bx - 52, by - 16, 104, 6);
+
+    // Cozy angler silhouette
+    ctx.fillStyle = '#1b3b52';
+    ctx.beginPath();
+    ctx.roundRect(bx - 8, by - 44, 18, 30, 8);
+    ctx.fill();
+    ctx.fillStyle = '#ffd5b8';
+    ctx.beginPath();
+    ctx.arc(bx + 2, by - 52, 9, 0, Math.PI * 2);
+    ctx.fill();
+    // Sun hat
+    ctx.fillStyle = '#f2c76e';
+    ctx.beginPath();
+    ctx.ellipse(bx + 2, by - 58, 16, 4.5, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(bx + 2, by - 60, 8, Math.PI, 0);
+    ctx.fill();
+
+    // Flexing curved fishing rod reaching over center water
+    const castFlex = this.phase === 'casting' ? Math.sin(this.phaseTimer * 9) * 26 : 0;
+    const tension = this.phase === 'reeling' ? 14 : 6;
+    const tipX = this.width * 0.5 + castFlex * 0.4;
+    const tipY = surfaceSY - 72 + tension;
+
+    ctx.strokeStyle = '#d9a05b';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx + 8, by - 32);
+    ctx.quadraticCurveTo(bx + 54, surfaceSY - 110 - castFlex * 0.3, tipX, tipY);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawHook(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    ctx.save();
+    ctx.translate(x, y);
+    if (this.phase === 'snapped') {
+      ctx.rotate(this.brokenHookRot);
+      ctx.globalAlpha = 0.85;
+    } else {
+      ctx.rotate(Math.max(-0.32, Math.min(0.32, -this.hookVx * 0.0012)));
+      if (this.invulnTimer > 0) {
+        ctx.globalAlpha = 0.62 + 0.38 * Math.sin(this.time * 36);
+      }
+    }
+
+    // Iron Leader protective metallic/blue shield ring when charges remain!
+    if (this.shieldCharges > 0 && this.phase !== 'snapped') {
+      const pulse = 1 + Math.sin(this.time * 4.5) * 0.06;
+      const sg = ctx.createRadialGradient(0, 2, 12, 0, 2, 29 * pulse);
+      sg.addColorStop(0, 'rgba(92, 198, 255, 0.04)');
+      sg.addColorStop(0.75, 'rgba(108, 212, 255, 0.24)');
+      sg.addColorStop(1, 'rgba(108, 212, 255, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(0, 2, 29 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(165, 232, 255, 0.86)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 2, 22 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (this.shieldCharges >= 2) {
+        ctx.strokeStyle = 'rgba(214, 246, 255, 0.7)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 2, 26.5 * pulse, this.time * 1.4, this.time * 1.4 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Subtle crisp glint halo so hook pops cleanly against deep water
+    const hg = ctx.createRadialGradient(0, 0, 2, 0, 0, 22);
+    hg.addColorStop(0, this.phase === 'reeling' ? 'rgba(130, 252, 255, 0.5)' : 'rgba(255, 255, 255, 0.38)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = hg;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Red-white bobber sinker bead
+    ctx.fillStyle = '#ff6f61';
+    ctx.beginPath();
+    ctx.arc(0, -10, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff9f0';
+    ctx.beginPath();
+    ctx.arc(0, -10, 6.5, 0, Math.PI);
+    ctx.fill();
+
+    // Curved steel J-hook
+    ctx.strokeStyle = '#eef8fc';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, 7);
+    ctx.arc(6.5, 7, 6.5, Math.PI, 0, true);
+    ctx.lineTo(13, 2);
+    ctx.stroke();
+
+    // Barb tip
+    ctx.fillStyle = '#fff5b8';
+    ctx.beginPath();
+    ctx.moveTo(13, -1);
+    ctx.lineTo(16.5, 5);
+    ctx.lineTo(9.5, 5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private drawHazard(ctx: CanvasRenderingContext2D, hz: DiveHazard, sy: number): void {
+    ctx.save();
+    ctx.translate(hz.x, sy);
+
+    // Subtle danger outline glow so losing a dive always feels fair!
+    const dg = ctx.createRadialGradient(0, 0, 4, 0, 0, hz.radius * 1.9);
+    dg.addColorStop(0, 'rgba(255, 74, 114, 0.36)');
+    dg.addColorStop(1, 'rgba(255, 74, 114, 0)');
+    ctx.fillStyle = dg;
+    ctx.beginPath();
+    ctx.arc(0, 0, hz.radius * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (hz.kind === 'jelly') {
+      const pulse = 1 + Math.sin(hz.phase) * 0.1;
+      ctx.strokeStyle = '#ff6b9d';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      for (let t = -2; t <= 2; t++) {
+        ctx.beginPath();
+        ctx.moveTo(t * 5, 4);
+        ctx.quadraticCurveTo(
+          t * 6 + Math.sin(hz.phase + t) * 7,
+          16,
+          t * 5 - Math.sin(hz.phase * 1.3 + t) * 6,
+          28
+        );
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ff4d88';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hz.radius * pulse, (hz.radius * 0.72) / pulse, 0, Math.PI, 0);
+      ctx.quadraticCurveTo(hz.radius * 0.4, 7, 0, 4);
+      ctx.quadraticCurveTo(-hz.radius * 0.4, 7, -hz.radius * pulse, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#ffd1e0';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else if (hz.kind === 'urchin') {
+      ctx.rotate(this.time * 0.4 + hz.id);
+      ctx.strokeStyle = '#2d1a3d';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      for (let s = 0; s < 10; s++) {
+        const a = (s / 10) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * (hz.radius + 7), Math.sin(a) * (hz.radius + 7));
+        ctx.stroke();
+        ctx.fillStyle = '#ff6e8e';
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * (hz.radius + 7), Math.sin(a) * (hz.radius + 7), 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#4e2c6b';
+      ctx.beginPath();
+      ctx.arc(0, 0, hz.radius * 0.74, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ff9bb3';
+      ctx.beginPath();
+      ctx.arc(-4, -4, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Snapping Barracuda / Reef Shark
+      ctx.scale(hz.facing, 1);
+      // Tail
+      const wag = Math.sin(hz.phase * 2.2) * 5;
+      ctx.fillStyle = '#334d63';
+      ctx.beginPath();
+      ctx.moveTo(-20, 0);
+      ctx.lineTo(-34, -10 + wag);
+      ctx.lineTo(-34, 10 + wag);
+      ctx.closePath();
+      ctx.fill();
+      // Dorsal fin
+      ctx.beginPath();
+      ctx.moveTo(-4, -7);
+      ctx.lineTo(-10, -21);
+      ctx.lineTo(8, -7);
+      ctx.closePath();
+      ctx.fill();
+      // Sleek body
+      ctx.fillStyle = '#3d5e75';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 24, 9.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c8d9e6';
+      ctx.beginPath();
+      ctx.ellipse(2, 4.5, 19, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Menacing amber eye & little grin teeth
+      ctx.fillStyle = '#ffdd66';
+      ctx.beginPath();
+      ctx.arc(15, -2.5, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#18101c';
+      ctx.beginPath();
+      ctx.arc(16, -2.5, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ff708c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(14, 4);
+      ctx.lineTo(24, 3);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}

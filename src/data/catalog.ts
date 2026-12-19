@@ -1,0 +1,1042 @@
+import type {
+  AbilityUnlock,
+  DecorDef,
+  FishSpecies,
+  GearTier,
+  Rarity,
+  SupplyDef,
+  ThemeDef,
+  UpgradeDef,
+  UpgradeId,
+  ZoneDef,
+  ZoneId
+} from '../types';
+
+export const MAX_PLAYER_LEVEL = 60;
+export const MAX_BAIT_STOCK = 15;
+export const MAX_FOOD_STOCK = 30;
+export const STAMINA_REGEN_SECONDS = 45; // 1 stamina every 45s (scarcity!)
+export const FORAGE_COOLDOWN_SECONDS = 25; // Emergency +1 worm & +1 food when broke
+
+export const RARITY_META: Record<
+  Rarity,
+  { label: string; color: string; bg: string; glow: string; weight: number }
+> = {
+  common: {
+    label: 'Common',
+    color: '#d8f3f7',
+    bg: 'rgba(130, 210, 224, 0.24)',
+    glow: 'rgba(160, 232, 245, 0.35)',
+    weight: 66
+  },
+  uncommon: {
+    label: 'Uncommon',
+    color: '#8cf5c1',
+    bg: 'rgba(56, 204, 138, 0.24)',
+    glow: 'rgba(110, 245, 180, 0.45)',
+    weight: 22
+  },
+  rare: {
+    label: 'Rare',
+    color: '#ffd470',
+    bg: 'rgba(255, 196, 61, 0.26)',
+    glow: 'rgba(255, 214, 102, 0.55)',
+    weight: 9.5
+  },
+  mythic: {
+    label: 'Mythic',
+    color: '#f5a6ff',
+    bg: 'rgba(220, 100, 255, 0.26)',
+    glow: 'rgba(244, 140, 255, 0.72)',
+    weight: 2.5
+  }
+};
+
+export const GEAR_TIER_META: Record<GearTier, { label: string; color: string; bg: string }> = {
+  scrap: { label: 'Scrap', color: '#c4cdd4', bg: 'rgba(155, 168, 178, 0.22)' },
+  uncommon: { label: 'Sturdy', color: '#7bf09c', bg: 'rgba(62, 214, 108, 0.22)' },
+  rare: { label: 'Fine', color: '#6ec0ff', bg: 'rgba(58, 152, 255, 0.24)' },
+  epic: { label: 'Epic', color: '#cf94ff', bg: 'rgba(176, 92, 255, 0.24)' },
+  legendary: { label: 'Mythic', color: '#ffbd59', bg: 'rgba(255, 156, 42, 0.26)' }
+};
+
+/**
+ * Gut-wrenching Level 1 -> heroic Level 60 line depth curve!
+ * Start at a pathetic 14m frayed twine — can barely scratch the Shallow Reef!
+ */
+export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280];
+
+export const ABILITIES: AbilityUnlock[] = [
+  {
+    id: 'tug',
+    name: 'Quick Tug',
+    description: 'Snap-dash horizontally to dodge hazards or snipe a fish.',
+    unlockLevel: 5,
+    cooldownSec: 6
+  },
+  {
+    id: 'steady',
+    name: 'Steady Line',
+    description: 'Slow fish & hazards by 60% for 2.6 seconds.',
+    unlockLevel: 12,
+    cooldownSec: 11
+  }
+];
+
+export function getXpForNextLevel(level: number): number {
+  if (level >= MAX_PLAYER_LEVEL) return 0;
+  // Classic MMO exponential-ish curve: Lv1->2 = 30 XP, Lv10->11 ~ 160 XP, Lv30 ~ 680 XP, Lv59 ~ 2100 XP
+  return Math.round(28 + level * 14 + Math.pow(level, 1.72) * 1.45);
+}
+
+export function getIronLeaderCharges(playerLevel: number): number {
+  if (playerLevel >= 45) return 2;
+  if (playerLevel >= 22) return 1;
+  return 0;
+}
+
+export function getPlayerLevelPearlBonus(playerLevel: number): number {
+  // Subtle permanent mastery scaling (+2% pearls per level -> +118% at Lv 60!)
+  return 1 + (playerLevel - 1) * 0.02;
+}
+
+export function getRodRank(playerLevel: number): { title: string; tier: GearTier } {
+  if (playerLevel >= 45) return { title: 'Leviathan Master', tier: 'legendary' };
+  if (playerLevel >= 30) return { title: 'Abyssal Angler', tier: 'epic' };
+  if (playerLevel >= 15) return { title: 'Reef Captain', tier: 'rare' };
+  if (playerLevel >= 6) return { title: 'Pier Hand', tier: 'uncommon' };
+  return { title: 'Twig Rod Novice', tier: 'scrap' };
+}
+
+export const ZONES: ZoneDef[] = [
+  {
+    id: 'shallow',
+    name: 'Shallow Reef',
+    subtitle: 'Sunlit shoals — jellies patrol below 8m',
+    depthLabel: '0m – 48m',
+    minLineDepth: 0,
+    requiredLevel: 1,
+    startDepthMeters: 0,
+    maxDepthMeters: 48,
+    unlockCost: 0,
+    requiredSpecies: 0,
+    topColor: '#35c7d0',
+    midColor: '#1382a2',
+    deepColor: '#0b4b6e',
+    wallColor: '#0e5268',
+    wallHighlight: '#2795a8',
+    lightColor: 'rgba(218, 255, 248, 0.22)',
+    hazardType: 'jelly',
+    hazardDensity: 0.56,
+    pearlMultiplier: 1,
+    badgeColor: '#3fd3cf'
+  },
+  {
+    id: 'kelp',
+    name: 'Kelp Forest',
+    subtitle: 'Spiky urchins & darting gliders',
+    depthLabel: '0m – 95m',
+    minLineDepth: 32,
+    requiredLevel: 8,
+    startDepthMeters: 0,
+    maxDepthMeters: 95,
+    unlockCost: 160,
+    requiredSpecies: 3,
+    topColor: '#1b9e8d',
+    midColor: '#0d6766',
+    deepColor: '#073b46',
+    wallColor: '#08423f',
+    wallHighlight: '#1e8a74',
+    lightColor: 'rgba(182, 255, 214, 0.18)',
+    hazardType: 'urchin',
+    hazardDensity: 0.68,
+    pearlMultiplier: 1.85,
+    badgeColor: '#52e09d'
+  },
+  {
+    id: 'shipwreck',
+    name: 'Sunken Ship',
+    subtitle: 'Barracudas guard rare brass treasures',
+    depthLabel: '0m – 160m',
+    minLineDepth: 64,
+    requiredLevel: 18,
+    startDepthMeters: 0,
+    maxDepthMeters: 160,
+    unlockCost: 460,
+    requiredSpecies: 6,
+    topColor: '#1b6d96',
+    midColor: '#12416b',
+    deepColor: '#0a2240',
+    wallColor: '#192a3d',
+    wallHighlight: '#4a5d6e',
+    lightColor: 'rgba(176, 224, 255, 0.15)',
+    hazardType: 'jelly_shark',
+    hazardDensity: 0.78,
+    pearlMultiplier: 3.1,
+    badgeColor: '#ffb85c'
+  },
+  {
+    id: 'trench',
+    name: 'Deep Trench',
+    subtitle: 'Mythic abyss — only Lv 32+ masters survive',
+    depthLabel: '0m – 280m',
+    minLineDepth: 118,
+    requiredLevel: 32,
+    startDepthMeters: 0,
+    maxDepthMeters: 280,
+    unlockCost: 1150,
+    requiredSpecies: 10,
+    topColor: '#1a2f66',
+    midColor: '#121944',
+    deepColor: '#070a24',
+    wallColor: '#0b0f2a',
+    wallHighlight: '#363b7a',
+    lightColor: 'rgba(130, 175, 255, 0.14)',
+    hazardType: 'deep_mix',
+    hazardDensity: 0.88,
+    pearlMultiplier: 5.2,
+    badgeColor: '#da8cff'
+  }
+];
+
+export const ZONE_MAP: Record<ZoneId, ZoneDef> = Object.fromEntries(
+  ZONES.map((z) => [z.id, z])
+) as Record<ZoneId, ZoneDef>;
+
+export const SPECIES: FishSpecies[] = [
+  // === SHALLOW REEF (0m - 48m) ===
+  {
+    id: 'tangerine_clown',
+    name: 'Sunny Clown',
+    zone: 'shallow',
+    rarity: 'common',
+    shape: 'round',
+    pattern: 'stripes',
+    bodyColor: '#ff7d47',
+    bellyColor: '#ffd28e',
+    finColor: '#ff9e5e',
+    patternColor: '#fff6eb',
+    eyeColor: '#172330',
+    baseSize: 18,
+    speed: 1.05,
+    depthPref: [0.22, 0.72],
+    diveDepthMin: 0.12,
+    pearlRate: 2.2,
+    sellValue: 9,
+    xpValue: 12,
+    fleeStrength: 0.08,
+    note: 'Loves weaving through bubbles and greeting fingers at the glass.'
+  },
+  {
+    id: 'lagoon_tang',
+    name: 'Lagoon Tang',
+    zone: 'shallow',
+    rarity: 'common',
+    shape: 'sleek',
+    pattern: 'chevron',
+    bodyColor: '#2ea8ff',
+    bellyColor: '#98e2ff',
+    finColor: '#ffd659',
+    patternColor: '#123e75',
+    eyeColor: '#102136',
+    baseSize: 19,
+    speed: 1.32,
+    depthPref: [0.16, 0.56],
+    diveDepthMin: 0.2,
+    pearlRate: 3,
+    sellValue: 12,
+    xpValue: 16,
+    fleeStrength: 0.18,
+    note: 'Darts in bright sunbeams with a cheerful flash of lemon tail.'
+  },
+  {
+    id: 'peach_butterfly',
+    name: 'Coral Wing',
+    zone: 'shallow',
+    rarity: 'uncommon',
+    shape: 'angel',
+    pattern: 'stripes',
+    bodyColor: '#ffe07d',
+    bellyColor: '#fff7d6',
+    finColor: '#ff9c75',
+    patternColor: '#ff6f61',
+    eyeColor: '#1e2736',
+    baseSize: 20,
+    speed: 1.24,
+    depthPref: [0.25, 0.65],
+    diveDepthMin: 0.36,
+    pearlRate: 5,
+    sellValue: 24,
+    xpValue: 32,
+    fleeStrength: 0.35,
+    note: 'Glides gracefully above fan coral like a tiny kite.'
+  },
+  {
+    id: 'cloud_puffer',
+    name: 'Mochi Puffer',
+    zone: 'shallow',
+    rarity: 'rare',
+    shape: 'puffer',
+    pattern: 'spots',
+    bodyColor: '#ffd6a5',
+    bellyColor: '#fff9ed',
+    finColor: '#ffb5a7',
+    patternColor: '#d98a5b',
+    eyeColor: '#1e1c2b',
+    glowColor: '#ffe6b3',
+    baseSize: 20,
+    speed: 1.05,
+    depthPref: [0.42, 0.8],
+    diveDepthMin: 0.56,
+    pearlRate: 9,
+    sellValue: 52,
+    xpValue: 64,
+    fleeStrength: 0.5,
+    note: 'Soft as steamed rice dough; puffs up slightly when excited.'
+  },
+  {
+    id: 'prism_betta',
+    name: 'Sunrise Ribbon',
+    zone: 'shallow',
+    rarity: 'mythic',
+    shape: 'betta',
+    pattern: 'ombre',
+    bodyColor: '#ff5d8f',
+    bellyColor: '#ffde7a',
+    finColor: '#6bf0ff',
+    patternColor: '#ff9e68',
+    eyeColor: '#1d1430',
+    glowColor: '#ff9ce6',
+    baseSize: 21,
+    speed: 1.45,
+    depthPref: [0.15, 0.5],
+    diveDepthMin: 0.72,
+    pearlRate: 16,
+    sellValue: 120,
+    xpValue: 135,
+    fleeStrength: 0.75,
+    note: 'Trails silk-like fins that shimmer pink and seafoam at dusk.'
+  },
+
+  // === KELP FOREST (0m - 95m) ===
+  {
+    id: 'moss_minnow',
+    name: 'Emerald Dart',
+    zone: 'kelp',
+    rarity: 'common',
+    shape: 'sleek',
+    pattern: 'ombre',
+    bodyColor: '#43d19e',
+    bellyColor: '#d4ffe9',
+    finColor: '#7cf2c8',
+    patternColor: '#136e5b',
+    eyeColor: '#0e2420',
+    baseSize: 16,
+    speed: 1.44,
+    depthPref: [0.18, 0.62],
+    diveDepthMin: 0.14,
+    pearlRate: 4.5,
+    sellValue: 18,
+    xpValue: 26,
+    fleeStrength: 0.25,
+    note: 'Hides in swaying kelp fronds and zips out in bright schools.'
+  },
+  {
+    id: 'amber_damsel',
+    name: 'Honey Damsel',
+    zone: 'kelp',
+    rarity: 'common',
+    shape: 'round',
+    pattern: 'spots',
+    bodyColor: '#ffb74d',
+    bellyColor: '#fff0b3',
+    finColor: '#ff8a5b',
+    patternColor: '#fff8db',
+    eyeColor: '#1a202c',
+    baseSize: 17,
+    speed: 1.2,
+    depthPref: [0.3, 0.78],
+    diveDepthMin: 0.22,
+    pearlRate: 5.2,
+    sellValue: 22,
+    xpValue: 30,
+    fleeStrength: 0.22,
+    note: 'Collects warm pebbles near the roots of giant kelp.'
+  },
+  {
+    id: 'jade_seahorse',
+    name: 'Jade Seahorse',
+    zone: 'kelp',
+    rarity: 'uncommon',
+    shape: 'seahorse',
+    pattern: 'scales',
+    bodyColor: '#56e39f',
+    bellyColor: '#d9ffcb',
+    finColor: '#ffdf6b',
+    patternColor: '#1b8a6b',
+    eyeColor: '#102920',
+    baseSize: 19,
+    speed: 0.92,
+    depthPref: [0.35, 0.82],
+    diveDepthMin: 0.36,
+    pearlRate: 8.5,
+    sellValue: 40,
+    xpValue: 55,
+    fleeStrength: 0.38,
+    note: 'Bobs calmly on currents like a carved jade charm.'
+  },
+  {
+    id: 'leafy_ray',
+    name: 'Kelp Kite Ray',
+    zone: 'kelp',
+    rarity: 'rare',
+    shape: 'ray',
+    pattern: 'spots',
+    bodyColor: '#2c9a92',
+    bellyColor: '#c9f7ee',
+    finColor: '#69e5c5',
+    patternColor: '#d8ff9e',
+    eyeColor: '#0e2929',
+    glowColor: '#8effd2',
+    baseSize: 22,
+    speed: 1.32,
+    depthPref: [0.5, 0.86],
+    diveDepthMin: 0.56,
+    pearlRate: 14,
+    sellValue: 74,
+    xpValue: 110,
+    fleeStrength: 0.56,
+    note: 'Sweeps close to the sand bed, stirring tiny glittery bubbles.'
+  },
+  {
+    id: 'sage_dragon',
+    name: 'Willow Seadragon',
+    zone: 'kelp',
+    rarity: 'mythic',
+    shape: 'dragon',
+    pattern: 'gold_rim',
+    bodyColor: '#37c9a6',
+    bellyColor: '#fff5b8',
+    finColor: '#99ff7a',
+    patternColor: '#ffd966',
+    eyeColor: '#0e2b22',
+    glowColor: '#a2ffbd',
+    baseSize: 23,
+    speed: 1.38,
+    depthPref: [0.22, 0.68],
+    diveDepthMin: 0.72,
+    pearlRate: 24,
+    sellValue: 175,
+    xpValue: 220,
+    fleeStrength: 0.82,
+    note: 'Drift-leaf fins make it nearly vanish inside sunlit kelp halls.'
+  },
+
+  // === SUNKEN SHIP (0m - 160m) ===
+  {
+    id: 'brass_goby',
+    name: 'Compass Goby',
+    zone: 'shipwreck',
+    rarity: 'common',
+    shape: 'round',
+    pattern: 'chevron',
+    bodyColor: '#d89b4a',
+    bellyColor: '#ffe7b3',
+    finColor: '#76b5c5',
+    patternColor: '#6e451e',
+    eyeColor: '#1a1e24',
+    baseSize: 17,
+    speed: 1.24,
+    depthPref: [0.45, 0.85],
+    diveDepthMin: 0.16,
+    pearlRate: 7.5,
+    sellValue: 28,
+    xpValue: 48,
+    fleeStrength: 0.3,
+    note: 'Nests inside tarnished brass portholes along the sunken deck.'
+  },
+  {
+    id: 'royal_blue',
+    name: 'Captain Angel',
+    zone: 'shipwreck',
+    rarity: 'common',
+    shape: 'angel',
+    pattern: 'stripes',
+    bodyColor: '#3e6bd9',
+    bellyColor: '#94c5ff',
+    finColor: '#ffd257',
+    patternColor: '#ffe885',
+    eyeColor: '#111a2e',
+    baseSize: 20,
+    speed: 1.24,
+    depthPref: [0.2, 0.64],
+    diveDepthMin: 0.24,
+    pearlRate: 8.5,
+    sellValue: 34,
+    xpValue: 56,
+    fleeStrength: 0.34,
+    note: 'Patrols the wreck with regal gold stripes and steady poise.'
+  },
+  {
+    id: 'velvet_koi',
+    name: 'Lantern Puffer',
+    zone: 'shipwreck',
+    rarity: 'uncommon',
+    shape: 'puffer',
+    pattern: 'gold_rim',
+    bodyColor: '#e85d75',
+    bellyColor: '#ffd6e0',
+    finColor: '#ffbe6b',
+    patternColor: '#fff0a8',
+    eyeColor: '#1f1629',
+    glowColor: '#ffba82',
+    baseSize: 20,
+    speed: 1.15,
+    depthPref: [0.35, 0.78],
+    diveDepthMin: 0.4,
+    pearlRate: 13,
+    sellValue: 62,
+    xpValue: 96,
+    fleeStrength: 0.46,
+    note: 'Carries a warm amber sheen reminiscent of ship cabin lamps.'
+  },
+  {
+    id: 'gilded_ray',
+    name: 'Doubloon Ray',
+    zone: 'shipwreck',
+    rarity: 'rare',
+    shape: 'ray',
+    pattern: 'gold_rim',
+    bodyColor: '#30497a',
+    bellyColor: '#dbe9ff',
+    finColor: '#ffd166',
+    patternColor: '#ffe899',
+    eyeColor: '#0e1626',
+    glowColor: '#ffd97a',
+    baseSize: 24,
+    speed: 1.4,
+    depthPref: [0.52, 0.88],
+    diveDepthMin: 0.56,
+    pearlRate: 20,
+    sellValue: 112,
+    xpValue: 175,
+    fleeStrength: 0.68,
+    note: 'Gold-rimmed wings glint like sunken coins in deep water.'
+  },
+  {
+    id: 'pearl_siren',
+    name: 'Galleon Betta',
+    zone: 'shipwreck',
+    rarity: 'mythic',
+    shape: 'betta',
+    pattern: 'scales',
+    bodyColor: '#7b68ee',
+    bellyColor: '#ffd9e8',
+    finColor: '#ffbe55',
+    patternColor: '#7ef9ff',
+    eyeColor: '#15122b',
+    glowColor: '#c3b5ff',
+    baseSize: 23,
+    speed: 1.48,
+    depthPref: [0.16, 0.56],
+    diveDepthMin: 0.74,
+    pearlRate: 34,
+    sellValue: 265,
+    xpValue: 340,
+    fleeStrength: 0.88,
+    note: 'Sails past broken masts with royal violet & sunlit gold fins.'
+  },
+
+  // === DEEP TRENCH (0m - 280m) ===
+  {
+    id: 'spark_tetra',
+    name: 'Starlight Tetra',
+    zone: 'trench',
+    rarity: 'common',
+    shape: 'sleek',
+    pattern: 'biolum',
+    bodyColor: '#243c7a',
+    bellyColor: '#66b2ff',
+    finColor: '#6df6ff',
+    patternColor: '#9effff',
+    eyeColor: '#081024',
+    glowColor: '#66f2ff',
+    baseSize: 16,
+    speed: 1.54,
+    depthPref: [0.18, 0.65],
+    diveDepthMin: 0.16,
+    pearlRate: 12,
+    sellValue: 48,
+    xpValue: 85,
+    fleeStrength: 0.42,
+    note: 'A twinkling stripe glows softly along its flank in dark water.'
+  },
+  {
+    id: 'plum_angler',
+    name: 'Pocket Lantern',
+    zone: 'trench',
+    rarity: 'common',
+    shape: 'lantern',
+    pattern: 'biolum',
+    bodyColor: '#5c4196',
+    bellyColor: '#a694e0',
+    finColor: '#8d7dff',
+    patternColor: '#ffe980',
+    eyeColor: '#110b26',
+    glowColor: '#ffdf78',
+    baseSize: 19,
+    speed: 1.16,
+    depthPref: [0.45, 0.85],
+    diveDepthMin: 0.28,
+    pearlRate: 14,
+    sellValue: 56,
+    xpValue: 105,
+    fleeStrength: 0.4,
+    note: 'Surprisingly gentle; uses its glowing bobber as a cozy nightlight.'
+  },
+  {
+    id: 'opal_seahorse',
+    name: 'Opal Seahorse',
+    zone: 'trench',
+    rarity: 'uncommon',
+    shape: 'seahorse',
+    pattern: 'biolum',
+    bodyColor: '#ff70c7',
+    bellyColor: '#ffd4f3',
+    finColor: '#78e8ff',
+    patternColor: '#fff5a8',
+    eyeColor: '#210e24',
+    glowColor: '#ff9ee2',
+    baseSize: 20,
+    speed: 1.08,
+    depthPref: [0.3, 0.76],
+    diveDepthMin: 0.44,
+    pearlRate: 20,
+    sellValue: 96,
+    xpValue: 165,
+    fleeStrength: 0.54,
+    note: 'Shifts softly between rose, aqua, and moonlit pearl.'
+  },
+  {
+    id: 'comet_angel',
+    name: 'Comet Angel',
+    zone: 'trench',
+    rarity: 'rare',
+    shape: 'angel',
+    pattern: 'biolum',
+    bodyColor: '#2b246e',
+    bellyColor: '#66f7ff',
+    finColor: '#ff7ad9',
+    patternColor: '#ffe77a',
+    eyeColor: '#0c0824',
+    glowColor: '#7af0ff',
+    baseSize: 22,
+    speed: 1.46,
+    depthPref: [0.22, 0.68],
+    diveDepthMin: 0.58,
+    pearlRate: 30,
+    sellValue: 175,
+    xpValue: 280,
+    fleeStrength: 0.76,
+    note: 'Leaves delicate constellations of light wherever it turns.'
+  },
+  {
+    id: 'aurora_dragon',
+    name: 'Aurora Leviathan',
+    zone: 'trench',
+    rarity: 'mythic',
+    shape: 'dragon',
+    pattern: 'biolum',
+    bodyColor: '#5c2fa6',
+    bellyColor: '#72fff1',
+    finColor: '#ff8be6',
+    patternColor: '#fff48f',
+    eyeColor: '#120726',
+    glowColor: '#9afff7',
+    baseSize: 25,
+    speed: 1.54,
+    depthPref: [0.16, 0.62],
+    diveDepthMin: 0.76,
+    pearlRate: 52,
+    sellValue: 420,
+    xpValue: 520,
+    fleeStrength: 0.94,
+    note: 'Legendary deep-sea dancer painted in living northern lights.'
+  }
+];
+
+export const SPECIES_MAP: Record<string, FishSpecies> = Object.fromEntries(
+  SPECIES.map((s) => [s.id, s])
+);
+
+export const SUPPLIES: SupplyDef[] = [
+  {
+    id: 'worms_small',
+    name: '3 Bait Worms',
+    description: 'Each cast uses 1 worm. Keep casting to climb the depths.',
+    cost: 12,
+    icon: '🪱',
+    baitGain: 3,
+    requiredLevel: 1
+  },
+  {
+    id: 'worms_pack',
+    name: '8 Bait Worms',
+    description: 'Value tackle tin for longer fishing sessions.',
+    cost: 28,
+    icon: '🪣',
+    baitGain: 8,
+    requiredLevel: 4
+  },
+  {
+    id: 'food_small',
+    name: '5 Fish Flakes',
+    description: 'Feed hungry fish to restore full pearl output + XP.',
+    cost: 8,
+    icon: '🥣',
+    foodGain: 5,
+    requiredLevel: 1
+  },
+  {
+    id: 'food_pack',
+    name: '15 Kelp Pellets',
+    description: 'Hearty jar of pellets for a growing aquarium.',
+    cost: 20,
+    icon: '🫙',
+    foodGain: 15,
+    requiredLevel: 5
+  },
+  {
+    id: 'stamina_tonic',
+    name: 'Sea Salt Tonic',
+    description: 'Instantly restores +3 Angler Stamina for more casts.',
+    cost: 22,
+    icon: '⚡',
+    staminaGain: 3,
+    requiredLevel: 2
+  }
+];
+
+export const SUPPLY_MAP: Record<string, SupplyDef> = Object.fromEntries(
+  SUPPLIES.map((s) => [s.id, s])
+);
+
+export const DECOR_ITEMS: DecorDef[] = [
+  {
+    id: 'kelp_left',
+    name: 'Ribbon Kelp',
+    kind: 'kelp',
+    layer: 'back',
+    cost: 0,
+    defaultX: 0.14,
+    scale: 1.0,
+    primaryColor: '#249e7e',
+    secondaryColor: '#5ae0a8',
+    pearlBonusPct: 0,
+    requiredLevel: 1,
+    description: 'Tall swaying kelp fronds for the tank corner.'
+  },
+  {
+    id: 'coral_fan_pink',
+    name: 'Rose Coral Fan',
+    kind: 'coral_fan',
+    layer: 'mid',
+    cost: 0,
+    defaultX: 0.82,
+    scale: 1.0,
+    primaryColor: '#ff7d8a',
+    secondaryColor: '#ffc2c7',
+    pearlBonusPct: 0,
+    requiredLevel: 1,
+    description: 'Delicate branching pink fan coral.'
+  },
+  {
+    id: 'brain_coral',
+    name: 'Sunny Dome Coral',
+    kind: 'brain_coral',
+    layer: 'front',
+    cost: 75,
+    defaultX: 0.28,
+    scale: 0.92,
+    primaryColor: '#f59e56',
+    secondaryColor: '#ffd485',
+    pearlBonusPct: 6,
+    requiredLevel: 3,
+    description: 'Warm fluted coral cushion (+6% pearls).'
+  },
+  {
+    id: 'driftwood_arch',
+    name: 'Driftwood Arch',
+    kind: 'driftwood',
+    layer: 'back',
+    cost: 130,
+    defaultX: 0.52,
+    scale: 1.1,
+    primaryColor: '#7a523c',
+    secondaryColor: '#a67a5b',
+    pearlBonusPct: 10,
+    requiredLevel: 6,
+    description: 'Smooth arch fish love swimming beneath (+10% pearls).'
+  },
+  {
+    id: 'pearl_clam',
+    name: 'Giant Pearl Clam',
+    kind: 'pearl_clam',
+    layer: 'front',
+    cost: 190,
+    defaultX: 0.68,
+    scale: 0.95,
+    primaryColor: '#9b83d1',
+    secondaryColor: '#fff5e6',
+    glowColor: '#fff3c4',
+    pearlBonusPct: 14,
+    requiredLevel: 10,
+    description: 'Opens gently to reveal a glowing pearl (+14% pearls).'
+  },
+  {
+    id: 'anemone_glow',
+    name: 'Sunset Anemone',
+    kind: 'anemone',
+    layer: 'mid',
+    cost: 260,
+    defaultX: 0.4,
+    scale: 0.96,
+    primaryColor: '#ff6ba6',
+    secondaryColor: '#ffe07d',
+    glowColor: '#ff9ec7',
+    pearlBonusPct: 16,
+    requiredLevel: 14,
+    description: 'Cozy swaying tendrils with warm tips (+16% pearls).'
+  },
+  {
+    id: 'anchor_brass',
+    name: 'Mossy Anchor',
+    kind: 'anchor',
+    layer: 'mid',
+    cost: 340,
+    defaultX: 0.2,
+    scale: 1.0,
+    primaryColor: '#5c6b78',
+    secondaryColor: '#48a87e',
+    pearlBonusPct: 18,
+    requiredLevel: 18,
+    description: 'Old diver anchor draped in soft moss (+18% pearls).'
+  },
+  {
+    id: 'volcano_bubbles',
+    name: 'Bubble Vent',
+    kind: 'volcano',
+    layer: 'back',
+    cost: 440,
+    defaultX: 0.74,
+    scale: 1.05,
+    primaryColor: '#4d4c61',
+    secondaryColor: '#ff9f68',
+    glowColor: '#ffbe82',
+    pearlBonusPct: 22,
+    requiredLevel: 24,
+    description: 'Sends up a soothing curtain of bubbles (+22% pearls).'
+  },
+  {
+    id: 'ruins_pillar',
+    name: 'Sunken Ruins',
+    kind: 'ruins',
+    layer: 'back',
+    cost: 600,
+    defaultX: 0.34,
+    scale: 1.05,
+    primaryColor: '#9ab0b8',
+    secondaryColor: '#55b899',
+    pearlBonusPct: 26,
+    requiredLevel: 30,
+    description: 'Weathered stone columns from a lost garden (+26% pearls).'
+  },
+  {
+    id: 'crystal_spire',
+    name: 'Trench Crystal',
+    kind: 'crystal',
+    layer: 'mid',
+    cost: 860,
+    defaultX: 0.56,
+    scale: 1.05,
+    primaryColor: '#5ee8ff',
+    secondaryColor: '#c98aff',
+    glowColor: '#7af0ff',
+    pearlBonusPct: 35,
+    requiredLevel: 38,
+    description: 'Humming prism cluster from deep waters (+35% pearls).'
+  }
+];
+
+export const DECOR_MAP: Record<string, DecorDef> = Object.fromEntries(
+  DECOR_ITEMS.map((d) => [d.id, d])
+);
+
+export const THEMES: ThemeDef[] = [
+  {
+    id: 'lagoon',
+    name: 'Sunlit Lagoon',
+    cost: 0,
+    waterTop: '#2fd0d8',
+    waterMid: '#1382a2',
+    waterBottom: '#094366',
+    sandTop: '#f0d8a8',
+    sandBottom: '#cfa66b',
+    rayColor: 'rgba(225, 255, 248, 0.16)',
+    requiredLevel: 1,
+    description: 'Bright turquoise morning light & warm golden sand.'
+  },
+  {
+    id: 'emerald',
+    name: 'Jade Cove',
+    cost: 220,
+    waterTop: '#22c2a2',
+    waterMid: '#0d756f',
+    waterBottom: '#063d44',
+    sandTop: '#d7cfb0',
+    sandBottom: '#9f9473',
+    rayColor: 'rgba(195, 255, 224, 0.14)',
+    requiredLevel: 8,
+    description: 'Restful sea-glass green with soft dappled sunbeams.'
+  },
+  {
+    id: 'sunset',
+    name: 'Coral Sunset',
+    cost: 420,
+    waterTop: '#ff9a76',
+    waterMid: '#4c7fb8',
+    waterBottom: '#1c2f63',
+    sandTop: '#f0c4a8',
+    sandBottom: '#bd8574',
+    rayColor: 'rgba(255, 224, 178, 0.18)',
+    requiredLevel: 16,
+    description: 'Golden-hour glow dissolving into twilight indigo.'
+  },
+  {
+    id: 'midnight',
+    name: 'Biolum Grotto',
+    cost: 760,
+    waterTop: '#203c7a',
+    waterMid: '#111b4d',
+    waterBottom: '#070b26',
+    sandTop: '#4e5d8c',
+    sandBottom: '#2b3259',
+    rayColor: 'rgba(126, 224, 255, 0.13)',
+    requiredLevel: 28,
+    description: 'Deep lantern night that makes glowing fish pop!'
+  }
+];
+
+export const THEME_MAP: Record<string, ThemeDef> = Object.fromEntries(
+  THEMES.map((t) => [t.id, t])
+);
+
+export const UPGRADES: UpgradeDef[] = [
+  {
+    id: 'line',
+    name: 'Reel Line',
+    description: 'Drop deeper into the reef to reach rarer species.',
+    maxLevel: LINE_DEPTH_TABLE.length - 1,
+    baseCost: 30,
+    costGrowth: 1.72,
+    tierNames: ['Frayed Twine', 'Cotton Line', 'Braided Hemp', 'Nylon Spool', 'Fluorocarbon', 'Steel Braid', 'Kevlar Cable', 'Titan Core', 'Abyssal Wire', 'Mythril Spool'],
+    requiredPlayerLevel: (next) => [1, 2, 5, 9, 14, 20, 27, 35, 44][Math.min(8, Math.max(0, next - 1))],
+    valueLabel: (lvl) => `${getMaxLineDepth(lvl)}m`
+  },
+  {
+    id: 'hook',
+    name: 'Hook Rig',
+    description: 'Start with a bent pin (1 fish). Upgrade to haul whole clusters!',
+    maxLevel: 6,
+    baseCost: 48,
+    costGrowth: 1.88,
+    tierNames: ['Bent Safety Pin', 'Rusty Hook', 'Steel Barb', 'Twin Rig', 'Treble Rig', 'Deepsea Cluster', 'Leviathan Rig'],
+    requiredPlayerLevel: (next) => [1, 4, 10, 18, 28, 40][Math.min(5, Math.max(0, next - 1))],
+    valueLabel: (lvl) => `${getHookCapacity(lvl)} fish/cast`
+  },
+  {
+    id: 'weight',
+    name: 'Sinker & Rod',
+    description: 'Lv 1 feels clumsy! Upgrade for razor-sharp hook control.',
+    maxLevel: 6,
+    baseCost: 36,
+    costGrowth: 1.65,
+    tierNames: ['Twig & Pebble', 'Pine Pole', 'Bamboo Flex', 'Fiberglass Rod', 'Carbon Whip', 'Abyssal Graphite', 'Master Rod'],
+    requiredPlayerLevel: (next) => [1, 3, 7, 13, 21, 32][Math.min(5, Math.max(0, next - 1))],
+    valueLabel: (lvl) => `${Math.round(getSteerMult(lvl) * 100)}% ctrl`
+  },
+  {
+    id: 'stamina',
+    name: 'Angler Flask',
+    description: 'More stamina lets you cast more times before resting.',
+    maxLevel: 5,
+    baseCost: 40,
+    costGrowth: 1.75,
+    tierNames: ['Dry Throat', 'Tin Cup', 'Oak Canteen', 'Brass Flask', 'Reef Thermos', 'Endless Tide'],
+    requiredPlayerLevel: (next) => [1, 5, 11, 19, 30][Math.min(4, Math.max(0, next - 1))],
+    valueLabel: (lvl) => `${getMaxStamina(lvl)} max`
+  },
+  {
+    id: 'capacity',
+    name: 'Tank Glass',
+    description: 'Start with a tiny 3-fish jar. Build up to a grand aquarium!',
+    maxLevel: 9,
+    baseCost: 42,
+    costGrowth: 1.72,
+    tierNames: ['Jam Jar', 'Small Bowl', 'Corner Tank', 'Starter Reef', 'Wide Glass', 'Coral Basin', 'Living Wall', 'Hall Aquarium', 'Grand Lagoon', 'Royal Ocean'],
+    requiredPlayerLevel: (next) => [1, 2, 6, 11, 17, 24, 32, 40, 48][Math.min(8, Math.max(0, next - 1))],
+    valueLabel: (lvl) => `${getTankCapacity(lvl)} fish`
+  }
+];
+
+export function getUpgradeTier(lvl: number, maxLevel: number): GearTier {
+  const frac = lvl / Math.max(1, maxLevel);
+  if (frac >= 0.88) return 'legendary';
+  if (frac >= 0.62) return 'epic';
+  if (frac >= 0.36) return 'rare';
+  if (frac >= 0.14) return 'uncommon';
+  return 'scrap';
+}
+
+export function getUpgradeCost(id: UpgradeId, currentLevel: number): number {
+  const def = UPGRADES.find((u) => u.id === id);
+  if (!def || currentLevel >= def.maxLevel) return Infinity;
+  return Math.round(def.baseCost * Math.pow(def.costGrowth, currentLevel));
+}
+
+export function getMaxLineDepth(lineLevel: number): number {
+  const idx = Math.max(0, Math.min(LINE_DEPTH_TABLE.length - 1, lineLevel));
+  return LINE_DEPTH_TABLE[idx];
+}
+
+export function getHookCapacity(hookLevel: number): number {
+  // Start in the GUTTER at just ONE fish per cast!
+  return 1 + hookLevel;
+}
+
+export function getSteerMult(weightLevel: number): number {
+  // Lv 0 feels sluggish & heavy (0.68x); max feels silky godlike (1.64x)!
+  return 0.68 + weightLevel * 0.16;
+}
+
+export function getMaxStamina(staminaLevel: number): number {
+  return 3 + staminaLevel;
+}
+
+export function getTankCapacity(capacityLevel: number): number {
+  // Start with a cramped 3-fish jar! Grow to 21!
+  return 3 + capacityLevel * 2;
+}
+
+export function getZoneSpecies(zoneId: ZoneId): FishSpecies[] {
+  return SPECIES.filter((s) => s.zone === zoneId);
+}
+
+export function getDecorPearlMultiplier(activeDecorIds: string[]): number {
+  let bonusPct = 0;
+  for (const id of activeDecorIds) {
+    const def = DECOR_MAP[id];
+    if (def) bonusPct += def.pearlBonusPct;
+  }
+  return 1 + bonusPct / 100;
+}
