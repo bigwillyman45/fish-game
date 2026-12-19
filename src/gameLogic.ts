@@ -315,7 +315,10 @@ export function getDecorEffect(kind: DecorKind): DecorTapEffect {
     case 'anemone':
       return 'bloom';
     case 'volcano':
+    case 'thermal_vent':
       return 'bubbles';
+    case 'lantern_post':
+      return 'sparkle';
     default:
       return 'sparkle';
   }

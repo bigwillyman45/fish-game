@@ -13,7 +13,7 @@ const cases: Case[] = [
   { id: 'expert_angler', pass: (s) => (s.skillRank = 2) },
   { id: 'artisan_angler', pass: (s) => (s.skillRank = 3) },
   { id: 'master_rank', pass: (s) => (s.skillRank = 4) },
-  { id: 'old_salt', pass: (s) => (s.anglerSkill = 375) },
+  { id: 'old_salt', pass: (s) => (s.anglerSkill = 450) },
   { id: 'zone_shallow', pass: (s) => discoverAll(s, 'shallow') },
   { id: 'zone_kelp', pass: (s) => discoverAll(s, 'kelp') },
   { id: 'zone_shipwreck', pass: (s) => discoverAll(s, 'shipwreck') },
@@ -37,7 +37,24 @@ const cases: Case[] = [
   { id: 'museum_curator', pass: (s) => (s.museumFame = 1800) },
   { id: 'festival_friend', pass: (s) => (s.stats.festivalCatches = 3) },
   { id: 'night_owl', pass: (s) => (s.stats.fullMoonDives = 1) },
-  { id: 'master_angler', pass: (s) => discoverAll(s) }
+  { id: 'master_angler', pass: (s) => discoverAll(s) },
+  { id: 'grandmaster_rank', pass: (s) => (s.skillRank = 5) },
+  { id: 'zone_caldera', pass: (s) => discoverAll(s, 'caldera') },
+  { id: 'caldera_slayer', pass: (s) => (s.leviathansDefeated['leviathan_caldera'] = 1) },
+  { id: 'harbor_contractor', pass: (s) => (s.stats.ordersCompleted = 10) },
+  {
+    id: 'fashion_icon',
+    pass: (s) => {
+      s.ownedDyes.push('sunset', 'seafoam', 'orchid', 'gilded');
+      s.ownedAccessories.push('bandana', 'snorkel', 'hibiscus', 'pearl_chain');
+    }
+  },
+  {
+    id: 'species_master',
+    pass: (s) => SPECIES.slice(0, 5).forEach((sp) => {
+      s.discoveries[sp.id] = { count: 15, bestSize: 1, firstCaughtAt: 1 };
+    })
+  }
 ];
 
 describe('achievements', () => {

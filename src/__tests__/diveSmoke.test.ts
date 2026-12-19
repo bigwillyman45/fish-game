@@ -5,7 +5,7 @@ vi.mock('../audio', () => ({
 }));
 
 import { ZONES } from '../data/catalog';
-import { DEFAULT_DIVE_MODIFIERS } from '../data/fishing';
+import { DEFAULT_DIVE_MODIFIERS, RARE_SPECIES } from '../data/fishing';
 import { DiveScene } from '../render/diveRenderer';
 import { freshSave } from './helpers';
 import type { DiveModifiers, DiveResult, ZoneId } from '../types';
@@ -34,6 +34,7 @@ describe('DiveScene headless smoke', () => {
       { ...DEFAULT_DIVE_MODIFIERS, effectiveSkill: 400, luckLevels: 2, pearlMult: 1.3, shieldBonus: 2 },
       { ...DEFAULT_DIVE_MODIFIERS, depthBonusMeters: 8, pearlRadiusMult: 1.7, hazardRadiusMult: 0.8, junkPearlMult: 2 }
     ];
+    const rareIds = new Set(RARE_SPECIES.map((r) => r.id));
     let finished = 0;
     let junk = 0;
     let named = 0;
@@ -52,7 +53,7 @@ describe('DiveScene headless smoke', () => {
       junk += result.junkCatches?.length ?? 0;
       if (result.snapped) snapped++;
       catches += result.catches.length;
-      named += result.catches.filter((c) => ['old_barnaby', 'grand_kelp_eel', 'ghost_grouper', 'lantern_king'].includes(c.speciesId)).length;
+      named += result.catches.filter((c) => rareIds.has(c.speciesId)).length;
     }
     expect(finished).toBe(240);
     // Sanity: the run really exercised catches, junk hooking and a mix of outcomes.

@@ -40,6 +40,7 @@ import { CRAFT_MAP } from './data/crafting';
 import { MUSEUM_MILESTONES, getMuseumTankBonusPct, isFestivalSpeciesId } from './data/ocean';
 import { isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
+import { ORDER_SLOTS, ensureOrders, isOrderKind } from './data/orders';
 import type { AccessoryId, DyeId } from './data/customization';
 import type {
   BobberId,
@@ -48,6 +49,7 @@ import type {
   DiscoveryEntry,
   FishInstance,
   LureId,
+  OrderSlot,
   SaveState,
   SaveStats,
   UpgradeId,
@@ -89,7 +91,7 @@ export function createDefaultSave(): SaveState {
   starter1.hunger = 90;
   const starterDecor = DECOR_ITEMS.filter((d) => d.cost === 0).map((d) => d.id);
 
-  return {
+  const save: SaveState = {
     version: SAVE_VERSION,
     pearls: 10,
     totalPearlsEarned: 10,
@@ -143,7 +145,9 @@ export function createDefaultSave(): SaveState {
       mythicsLanded: 0,
       snapsWithMythic: 0,
       festivalCatches: 0,
-      fullMoonDives: 0
+      fullMoonDives: 0,
+      ordersCompleted: 0,
+      poolsTriggered: 0
     },
     daily: createDailyState(),
     derby: createDerbyState(),
@@ -156,8 +160,12 @@ export function createDefaultSave(): SaveState {
     museumFame: 0,
     museumDonated: {},
     museumClaimed: [],
-    festivalCatches: {}
+    festivalCatches: {},
+    orders: [],
+    orderSeq: 0
   };
+  ensureOrders(save);
+  return save;
 }
 
 export function grantPlayerXp(
@@ -330,8 +338,59 @@ function sanitizeDerby(
   return { derby: ensureDerbyWeek(sane, weekKey), expiredReward };
 }
 
+function sanitizeOrders(v: unknown, _now: number): OrderSlot[] {
+  if (!Array.isArray(v)) return [];
+  const out: OrderSlot[] = [];
+  const seenIds = new Set<string>();
+  for (const raw of v) {
+    if (out.length >= ORDER_SLOTS) break;
+    if (!isObj(raw)) continue;
+    if (typeof raw.id !== 'string' || !raw.id || seenIds.has(raw.id)) continue;
+    if (!isOrderKind(raw.kind)) continue;
+    const kind = raw.kind;
+    let targetId: string | undefined;
+    if (kind === 'catch_species') {
+      if (typeof raw.targetId !== 'string' || !Object.hasOwn(SPECIES_MAP, raw.targetId)) continue;
+      targetId = raw.targetId;
+    } else if (kind === 'catch_rarity') {
+      if (raw.targetId !== 'uncommon' && raw.targetId !== 'rare') continue;
+      targetId = raw.targetId;
+    } else if (kind === 'zone_haul' || kind === 'reach_depth') {
+      if (typeof raw.targetId !== 'string' || !Object.hasOwn(ZONE_MAP, raw.targetId)) continue;
+      targetId = raw.targetId;
+    }
+    const target = int(raw.target, 1, 1);
+    const progress = int(raw.progress, 0, 0, target);
+    const rewardPearls = int(raw.rewardPearls, 25, 1);
+    const rewardXp = int(raw.rewardXp, 20, 0);
+    const rewardBait = int(raw.rewardBait, 0, 0);
+    const rewardFood = int(raw.rewardFood, 0, 0);
+    const rewardLure =
+      typeof raw.rewardLure === 'string' && Object.hasOwn(LURE_MAP, raw.rewardLure)
+        ? (raw.rewardLure as LureId)
+        : undefined;
+    seenIds.add(raw.id);
+    out.push({
+      id: raw.id,
+      kind,
+      title: typeof raw.title === 'string' ? raw.title : kind,
+      description: typeof raw.description === 'string' ? raw.description : '',
+      ...(targetId !== undefined ? { targetId } : {}),
+      target,
+      progress,
+      rewardPearls,
+      rewardXp,
+      ...(rewardBait > 0 ? { rewardBait } : {}),
+      ...(rewardFood > 0 ? { rewardFood } : {}),
+      ...(rewardLure !== undefined ? { rewardLure } : {})
+    });
+  }
+  return out;
+}
+
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
 export function seedSkillFromZones(zones: ZoneId[]): number {
+  if (zones.includes('caldera')) return 375;
   if (zones.includes('cathedral')) return 300;
   if (zones.includes('trench')) return 226;
   if (zones.includes('shipwreck')) return 151;
@@ -424,7 +483,9 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     mythicsLanded: int(statsIn.mythicsLanded, 0, 0),
     snapsWithMythic: int(statsIn.snapsWithMythic, 0, 0),
     festivalCatches: int(statsIn.festivalCatches, 0, 0),
-    fullMoonDives: int(statsIn.fullMoonDives, 0, 0)
+    fullMoonDives: int(statsIn.fullMoonDives, 0, 0),
+    ordersCompleted: int(statsIn.ordersCompleted, 0, 0),
+    poolsTriggered: int(statsIn.poolsTriggered, 0, 0)
   };
 
   // Customization ownership (natural / none always owned)
@@ -452,6 +513,10 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     museumClaimed.sort((a, b) => a - b);
   }
   const festivalCatches = sanitizeCountMap(p.festivalCatches, isFestivalSpeciesId);
+
+  // Thermal Caldera & Harbor Orders (Drop 4)
+  const orders = sanitizeOrders(p.orders, now);
+  const orderSeq = int(p.orderSeq, 0, 0);
 
   const discoveries = sanitizeDiscoveries(p.discoveries, now);
   const morphsDiscovered: SaveState['morphsDiscovered'] = {};
@@ -501,7 +566,7 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     if (t.lure) lures[t.lure] = (lures[t.lure] ?? 0) + (t.lureCount ?? 1);
   }
 
-  return {
+  const result: SaveState = {
     version: SAVE_VERSION,
     pearls,
     totalPearlsEarned: totalEarned,
@@ -547,8 +612,15 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     museumFame,
     museumDonated,
     museumClaimed,
-    festivalCatches
+    festivalCatches,
+    orders,
+    orderSeq
   };
+  if (result.orders.length < ORDER_SLOTS) {
+    if (result.orderSeq < result.orders.length) result.orderSeq = result.orders.length;
+    ensureOrders(result);
+  }
+  return result;
 }
 
 export interface LoadResult {

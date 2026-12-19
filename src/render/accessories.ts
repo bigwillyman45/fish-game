@@ -38,6 +38,10 @@ function getAnchor(s: FishSpecies, r: number): HeadAnchor {
       return { cx: r * 0.12, cy: -r * 0.52, rx: r * 0.34, ry: r * 0.34, eyeX: r * 0.24, eyeY: -r * 0.54, eyeR: r * 0.14 };
     case 'dragon':
       return { cx: r * 0.54, cy: 0, rx: r * 0.46, ry: r * 0.4, eyeX: r * 0.68, eyeY: -r * 0.1, eyeR: r * 0.15 };
+    case 'octopus':
+      return { cx: -r * 0.06, cy: -r * 0.24, rx: r * 0.72, ry: r * 0.62, eyeX: r * 0.386, eyeY: -r * 0.228, eyeR: r * 0.2 };
+    case 'turtle':
+      return { cx: r * 0.78, cy: -r * 0.08, rx: r * 0.36, ry: r * 0.28, eyeX: r * 0.88, eyeY: -r * 0.14, eyeR: r * 0.15 };
     case 'round':
     default:
       return body(r * 0.96, r * 0.68, 0.48, 0.16, 0.2);
@@ -93,6 +97,15 @@ export function drawAccessory(
       break;
     case 'coral_crown':
       drawCoralCrown(ctx, a, k);
+      break;
+    case 'sunglasses':
+      drawSunglasses(ctx, a, k);
+      break;
+    case 'top_hat':
+      drawTopHat(ctx, a, k);
+      break;
+    case 'halo':
+      drawHalo(ctx, a, k);
       break;
     default:
       break;
@@ -260,6 +273,96 @@ function drawCaptainHat(ctx: CanvasRenderingContext2D, a: HeadAnchor, k: number)
   ctx.beginPath();
   ctx.ellipse(w * 0.12, -k * 0.07, w * 0.62, k * 0.08, 0, 0, Math.PI * 2);
   ctx.fill();
+}
+
+function drawSunglasses(ctx: CanvasRenderingContext2D, a: HeadAnchor, k: number): void {
+  const lw = Math.max(a.eyeR * 2.3, k * 0.26);
+  const lh = lw * 0.78;
+  const mx = a.eyeX;
+  const my = a.eyeY;
+  // Temple arm sweeping back
+  ctx.strokeStyle = '#12161f';
+  ctx.lineWidth = Math.max(1.6, k * 0.06);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(mx - lw * 0.5, my - lh * 0.1);
+  ctx.quadraticCurveTo((mx + a.cx - a.rx * 0.75) / 2, my - a.ry * 0.12, a.cx - a.rx * 0.75, my + a.ry * 0.04);
+  ctx.stroke();
+  // Lens
+  const g = ctx.createLinearGradient(mx, my - lh / 2, mx, my + lh / 2);
+  g.addColorStop(0, '#2a3552');
+  g.addColorStop(1, '#0a0e18');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(mx, my, lw / 2, lh / 2, -0.12, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#05070c';
+  ctx.lineWidth = Math.max(1.4, k * 0.05);
+  ctx.stroke();
+  // Diagonal glint
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = Math.max(1, k * 0.04);
+  ctx.beginPath();
+  ctx.moveTo(mx - lw * 0.22, my + lh * 0.12);
+  ctx.lineTo(mx + lw * 0.04, my - lh * 0.24);
+  ctx.moveTo(mx + lw * 0.02, my + lh * 0.2);
+  ctx.lineTo(mx + lw * 0.16, my - lh * 0.02);
+  ctx.stroke();
+}
+
+function drawTopHat(ctx: CanvasRenderingContext2D, a: HeadAnchor, k: number): void {
+  const top = topAt(a, a.eyeX - a.rx * 0.14);
+  const w = k * 0.7;
+  ctx.translate(top.x, top.y + k * 0.05);
+  ctx.rotate(top.angle * 0.8 - 0.1);
+  // Crown
+  ctx.fillStyle = '#2b2d36';
+  ctx.beginPath();
+  ctx.moveTo(-w * 0.34, -k * 0.06);
+  ctx.lineTo(-w * 0.3, -k * 0.78);
+  ctx.quadraticCurveTo(0, -k * 0.84, w * 0.3, -k * 0.78);
+  ctx.lineTo(w * 0.34, -k * 0.06);
+  ctx.closePath();
+  ctx.fill();
+  // Highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(-w * 0.22, -k * 0.72, w * 0.1, k * 0.62);
+  // Ribbon band
+  ctx.fillStyle = '#c2243a';
+  ctx.fillRect(-w * 0.33, -k * 0.26, w * 0.66, k * 0.14);
+  // Buckle
+  ctx.fillStyle = '#f2c230';
+  ctx.fillRect(-w * 0.07, -k * 0.285, w * 0.14, k * 0.19);
+  ctx.fillStyle = '#2b2d36';
+  ctx.fillRect(-w * 0.035, -k * 0.245, w * 0.07, k * 0.11);
+  // Brim
+  ctx.fillStyle = '#1b1c23';
+  ctx.beginPath();
+  ctx.ellipse(0, -k * 0.05, w * 0.62, k * 0.08, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawHalo(ctx: CanvasRenderingContext2D, a: HeadAnchor, k: number): void {
+  const top = topAt(a, a.cx);
+  const hy = top.y - k * 0.42;
+  ctx.translate(top.x, hy);
+  ctx.rotate(-0.12);
+  const gr = k * 0.7;
+  const g = ctx.createRadialGradient(0, 0, k * 0.1, 0, 0, gr);
+  g.addColorStop(0, 'rgba(255,230,140,0.5)');
+  g.addColorStop(1, 'rgba(255,230,140,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, gr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,214,90,0.5)';
+  ctx.lineWidth = Math.max(3, k * 0.14);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, k * 0.4, k * 0.12, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#fff1a8';
+  ctx.lineWidth = Math.max(1.8, k * 0.07);
+  ctx.stroke();
 }
 
 function drawCoralCrown(ctx: CanvasRenderingContext2D, a: HeadAnchor, k: number): void {

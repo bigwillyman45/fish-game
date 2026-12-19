@@ -1,7 +1,7 @@
 import { morphDef } from './hatchery';
 import type { FishSpecies } from '../types';
 
-export type DyeId = 'natural' | 'sunset' | 'seafoam' | 'orchid' | 'gilded' | 'frost' | 'midnight';
+export type DyeId = 'natural' | 'sunset' | 'seafoam' | 'orchid' | 'gilded' | 'frost' | 'midnight' | 'ember' | 'abyssal' | 'sakura';
 export type AccessoryId =
   | 'none'
   | 'pearl_chain'
@@ -9,7 +9,10 @@ export type AccessoryId =
   | 'snorkel'
   | 'hibiscus'
   | 'captain_hat'
-  | 'coral_crown';
+  | 'coral_crown'
+  | 'sunglasses'
+  | 'top_hat'
+  | 'halo';
 
 export interface ColorTransform {
   hueShift: number; // degrees
@@ -43,7 +46,10 @@ export const DYE_LIST: DyeDef[] = [
   { id: 'orchid', name: 'Orchid', cost: 40, hueShift: 85, satMult: 1.08, lightMult: 1.02 },
   { id: 'gilded', name: 'Gilded', cost: 70, hueShift: 18, satMult: 1.4, lightMult: 1.12 },
   { id: 'frost', name: 'Frost', cost: 45, hueShift: -12, satMult: 0.55, lightMult: 1.18 },
-  { id: 'midnight', name: 'Midnight', cost: 60, hueShift: 160, satMult: 1.1, lightMult: 0.72 }
+  { id: 'midnight', name: 'Midnight', cost: 60, hueShift: 160, satMult: 1.1, lightMult: 0.72 },
+  { id: 'ember', name: 'Ember', cost: 55, hueShift: -22, satMult: 1.38, lightMult: 0.98 },
+  { id: 'abyssal', name: 'Abyssal', cost: 65, hueShift: 215, satMult: 1.25, lightMult: 0.68 },
+  { id: 'sakura', name: 'Sakura', cost: 50, hueShift: 315, satMult: 0.85, lightMult: 1.16 }
 ];
 
 export const ACCESSORY_LIST: AccessoryDef[] = [
@@ -53,7 +59,10 @@ export const ACCESSORY_LIST: AccessoryDef[] = [
   { id: 'snorkel', name: 'Snorkel Mask', icon: '🤿', description: 'Ready for the shallows.', cost: 35 },
   { id: 'hibiscus', name: 'Hibiscus Clip', icon: '🌺', description: 'A pink island blossom.', cost: 30 },
   { id: 'captain_hat', name: "Captain's Hat", icon: '⚓', description: 'Command the tank in navy and gold.', cost: 60 },
-  { id: 'coral_crown', name: 'Coral Crown', icon: '👑', description: 'A golden crown with a coral gem.', cost: 90 }
+  { id: 'coral_crown', name: 'Coral Crown', icon: '👑', description: 'A golden crown with a coral gem.', cost: 90 },
+  { id: 'sunglasses', name: 'Reef Shades', icon: '🕶️', description: 'Cool dark lenses for bright shoals.', cost: 45 },
+  { id: 'top_hat', name: 'Dapper Top Hat', icon: '🎩', description: 'Charcoal silk with a crimson band.', cost: 75 },
+  { id: 'halo', name: 'Abyssal Halo', icon: '😇', description: 'A glowing golden ring floating above.', cost: 110 }
 ];
 
 export const DYE_MAP: Record<string, DyeDef> = Object.fromEntries(DYE_LIST.map((d) => [d.id, d]));

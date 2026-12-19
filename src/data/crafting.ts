@@ -11,6 +11,8 @@ export interface CraftRecipeDef {
   pearlMult?: number;
   depthBonusMeters?: number;
   luckLevels?: number;
+  steadyCooldownMult?: number;
+  steadyDurationBonus?: number;
 }
 
 export const CRAFT_RECIPES: CraftRecipeDef[] = [
@@ -53,6 +55,15 @@ export const CRAFT_RECIPES: CraftRecipeDef[] = [
     trophyId: 'seraph_feather',
     pearls: 2200,
     luckLevels: 1
+  },
+  {
+    id: 'caldera_anchor',
+    name: 'Caldera Anchor',
+    description: 'Steady Line cooldown -25% and duration +0.8s.',
+    trophyId: 'ember_core',
+    pearls: 3000,
+    steadyCooldownMult: 0.75,
+    steadyDurationBonus: 0.8
   }
 ];
 
@@ -64,11 +75,21 @@ export interface CraftedModifiers {
   pearlMult: number;
   depthBonusMeters: number;
   luckLevels: number;
+  steadyCooldownMult: number;
+  steadyDurationBonus: number;
 }
 
 /** Merge every crafted recipe into one set of permanent dive modifiers. */
 export function getCraftedModifiers(crafted: readonly string[] | undefined): CraftedModifiers {
-  const out: CraftedModifiers = { tugCooldownMult: 1, poolBonus: 0, pearlMult: 1, depthBonusMeters: 0, luckLevels: 0 };
+  const out: CraftedModifiers = {
+    tugCooldownMult: 1,
+    poolBonus: 0,
+    pearlMult: 1,
+    depthBonusMeters: 0,
+    luckLevels: 0,
+    steadyCooldownMult: 1,
+    steadyDurationBonus: 0
+  };
   const seen = new Set<string>();
   for (const id of crafted ?? []) {
     const r = CRAFT_MAP[id];
@@ -79,6 +100,8 @@ export function getCraftedModifiers(crafted: readonly string[] | undefined): Cra
     out.pearlMult *= r.pearlMult ?? 1;
     out.depthBonusMeters += r.depthBonusMeters ?? 0;
     out.luckLevels += r.luckLevels ?? 0;
+    out.steadyCooldownMult *= r.steadyCooldownMult ?? 1;
+    out.steadyDurationBonus += r.steadyDurationBonus ?? 0;
   }
   return out;
 }

@@ -543,6 +543,20 @@ export class AquariumScene {
       this.bubbleSpawnTimer = 0.22;
       for (const id of save.activeDecor) {
         const d = DECOR_MAP[id];
+        if (d && d.kind === 'thermal_vent') {
+          this.particles.push({
+            x: d.defaultX * this.width + 3 * d.scale + (Math.random() - 0.5) * 10,
+            y: sandTop - 4 - 68 * d.scale,
+            vx: (Math.random() - 0.5) * 10,
+            vy: -30 - Math.random() * 24,
+            size: 2 + Math.random() * 3.5,
+            color: Math.random() < 0.5 ? '#ffb88c' : '#ffe6a8',
+            alpha: 0.7,
+            life: 2.2,
+            maxLife: 2.2,
+            kind: 'bubble'
+          });
+        }
         if (d && d.kind === 'volcano') {
           this.particles.push({
             x: d.defaultX * this.width + (Math.random() - 0.5) * 14,
@@ -1365,6 +1379,143 @@ export class AquariumScene {
         ctx.fillStyle = d.secondaryColor;
         ctx.beginPath();
         ctx.ellipse(0, -45, 13, 4.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'lantern_post': {
+        const lsw = Math.sin(this.time * 1.6 + d.defaultX * 5) * 0.09;
+        // Wrought-brass curved post
+        ctx.strokeStyle = d.primaryColor;
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, 2);
+        ctx.bezierCurveTo(0, -50, -2, -92, 20, -104);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(20, -104);
+        ctx.quadraticCurveTo(32, -108, 34, -96);
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.fillStyle = d.primaryColor;
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 14, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Hanging glass lantern
+        ctx.save();
+        ctx.translate(34, -96);
+        ctx.rotate(lsw);
+        ctx.strokeStyle = d.primaryColor;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, 8);
+        ctx.stroke();
+        const lflick = 0.85 + Math.sin(this.time * 5 + d.defaultX * 9) * 0.1;
+        const halo = ctx.createRadialGradient(0, 24, 2, 0, 24, 46);
+        halo.addColorStop(0, 'rgba(255, 224, 140, 0.85)');
+        halo.addColorStop(1, 'rgba(255, 200, 100, 0)');
+        ctx.save();
+        ctx.globalAlpha = lflick;
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 24, 46, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.fillStyle = d.primaryColor;
+        ctx.beginPath();
+        ctx.moveTo(-8, 10);
+        ctx.lineTo(0, 5);
+        ctx.lineTo(8, 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 244, 200, 0.45)';
+        ctx.beginPath();
+        ctx.roundRect(-7, 10, 14, 22, 3);
+        ctx.fill();
+        ctx.strokeStyle = d.primaryColor;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = d.secondaryColor;
+        ctx.beginPath();
+        ctx.ellipse(0, 22, 4, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fffbe0';
+        ctx.beginPath();
+        ctx.arc(0, 22, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = d.primaryColor;
+        ctx.fillRect(-8, 32, 16, 3);
+        ctx.restore();
+        break;
+      }
+      case 'thermal_vent': {
+        const pulse = 0.5 + Math.sin(this.time * 2.4 + d.defaultX * 6) * 0.5;
+        // Stacked obsidian chimney rocks
+        ctx.fillStyle = d.primaryColor;
+        ctx.beginPath();
+        ctx.moveTo(-40, 4);
+        ctx.lineTo(-30, -22);
+        ctx.lineTo(-14, -30);
+        ctx.lineTo(-12, -58);
+        ctx.lineTo(-4, -70);
+        ctx.lineTo(10, -66);
+        ctx.lineTo(16, -40);
+        ctx.lineTo(30, -24);
+        ctx.lineTo(42, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.beginPath();
+        ctx.moveTo(-30, -20);
+        ctx.lineTo(-14, -30);
+        ctx.lineTo(-12, -56);
+        ctx.lineTo(-18, -34);
+        ctx.closePath();
+        ctx.fill();
+        // Smaller side rock
+        ctx.fillStyle = d.primaryColor;
+        ctx.beginPath();
+        ctx.moveTo(24, 4);
+        ctx.lineTo(30, -20);
+        ctx.lineTo(44, -26);
+        ctx.lineTo(52, 4);
+        ctx.closePath();
+        ctx.fill();
+        // Glowing magma fissures
+        ctx.save();
+        ctx.globalAlpha = 0.6 + pulse * 0.4;
+        ctx.strokeStyle = d.secondaryColor;
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-6, -64);
+        ctx.lineTo(-2, -48);
+        ctx.lineTo(-8, -34);
+        ctx.lineTo(0, -18);
+        ctx.moveTo(-26, -14);
+        ctx.lineTo(-18, -8);
+        ctx.lineTo(-22, 0);
+        ctx.moveTo(34, -10);
+        ctx.lineTo(40, -2);
+        ctx.stroke();
+        ctx.restore();
+        // Pulsing vent rim
+        const rimG = ctx.createRadialGradient(3, -68, 1, 3, -68, 18 + pulse * 6);
+        rimG.addColorStop(0, 'rgba(255, 220, 150, 0.9)');
+        rimG.addColorStop(1, 'rgba(255, 110, 60, 0)');
+        ctx.fillStyle = rimG;
+        ctx.beginPath();
+        ctx.arc(3, -68, 18 + pulse * 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = pulse > 0.5 ? '#ff8a4c' : '#ff6f61';
+        ctx.beginPath();
+        ctx.ellipse(3, -68, 9, 3.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe6a8';
+        ctx.beginPath();
+        ctx.ellipse(3, -68.5, 4.5, 1.5, 0, 0, Math.PI * 2);
         ctx.fill();
         break;
       }

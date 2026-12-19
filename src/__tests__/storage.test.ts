@@ -154,7 +154,7 @@ describe('migrateSave', () => {
     expect(s.activeDecor).toEqual(['kelp_left']);
     expect(s.ownedThemes).toEqual(['lagoon']);
     expect(s.activeTheme).toBe('lagoon');
-    expect(s.lures).toEqual({ glimmer: 3, siren: 0, deep: 0, pearl: 0 });
+    expect(s.lures).toEqual({ glimmer: 3, siren: 0, deep: 0, pearl: 0, leviathan_bait: 0, feast_chum: 0 });
     expect(s.selectedLure).toBeNull();
     expect(s.ownedBobbers).toEqual(['plain', 'lantern']);
     expect(s.equippedBobber).toBe('plain');

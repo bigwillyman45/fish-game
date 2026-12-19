@@ -88,9 +88,17 @@ interface DivePearl {
   radius: number;
 }
 
+/** Pure helper: which stage a thermal plume is in for a given phase. */
+export function getPlumeStage(phase: number): 'dormant' | 'telegraph' | 'erupting' {
+  const t = (((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2);
+  if (t < 0.45) return 'dormant';
+  if (t < 0.65) return 'telegraph';
+  return 'erupting';
+}
+
 interface DiveHazard {
   id: number;
-  kind: 'jelly' | 'urchin' | 'barracuda' | 'eel';
+  kind: 'jelly' | 'urchin' | 'barracuda' | 'eel' | 'plume';
   x: number;
   baseX: number;
   y: number;
@@ -208,6 +216,8 @@ export class DiveScene {
   private tugDashDir: -1 | 1 = 1;
   private steadyUnlocked = false;
   private steadyMaxCooldown = STEADY_ABILITY.cooldownSec;
+  private steadyDurationSec = STEADY_DURATION_SEC;
+  private poolsTriggered = 0;
   private steadyCooldown = 0;
   private steadyActiveSec = 0;
   private shieldMax = 0;
@@ -314,7 +324,9 @@ export class DiveScene {
     this.tugDashTimer = 0;
     this.tugDashDir = 1;
     this.steadyUnlocked = save.level >= STEADY_ABILITY.unlockLevel;
-    this.steadyMaxCooldown = STEADY_ABILITY.cooldownSec;
+    this.steadyMaxCooldown = STEADY_ABILITY.cooldownSec * (modifiers.steadyCooldownMult ?? 1);
+    this.steadyDurationSec = STEADY_DURATION_SEC + (modifiers.steadyDurationBonus ?? 0);
+    this.poolsTriggered = 0;
     this.steadyCooldown = 0;
     this.steadyActiveSec = 0;
     this.shieldMax = getIronLeaderCharges(save.level) + modifiers.shieldBonus;
@@ -352,7 +364,7 @@ export class DiveScene {
     this.bossBanner = 0;
     this.bossOffset = 260;
     this.bossX = this.width * 0.5;
-    if (rollBoss(options.forceBoss === true, this.endless)) {
+    if (rollBoss(options.forceBoss === true, this.endless, Math.random, modifiers.bossChanceBonus ?? 0)) {
       this.bossDef = getLeviathanForZone(zoneId);
       if (this.bossDef) this.boss = createBossState();
     }
@@ -409,6 +421,7 @@ export class DiveScene {
       let nearestDist = Infinity;
       for (const hz of this.hazards) {
         const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
+        if (hz.kind === 'plume' && getPlumeStage(hz.phase) !== 'erupting') continue;
         if (d < nearestDist) {
           nearestDist = d;
           nearestHz = hz;
@@ -464,7 +477,7 @@ export class DiveScene {
     if (!this.steadyUnlocked || this.steadyCooldown > 0) return;
     if (this.phase !== 'descending' && this.phase !== 'reeling') return;
 
-    this.steadyActiveSec = STEADY_DURATION_SEC;
+    this.steadyActiveSec = this.steadyDurationSec;
     this.steadyCooldown = this.steadyMaxCooldown;
     audio.playAbility();
     this.particles.push({
@@ -588,7 +601,7 @@ export class DiveScene {
         const sp = this.pickSpeciesForDepth(bandFrac);
         if (sp) {
           const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
-          const sizeFactor = Math.round((0.88 + Math.random() * 0.34) * 100) / 100;
+          const sizeFactor = this.rollSizeFactor();
           const x = 48 + Math.random() * Math.max(80, this.width - 96);
           const isNew = !this.discoveredSet.has(sp.id);
           this.fish.push({
@@ -681,8 +694,14 @@ export class DiveScene {
       const roll = Math.random();
       kind = roll < 0.38 ? 'barracuda' : roll < 0.66 ? 'urchin' : roll < 0.88 ? 'jelly' : 'eel';
     }
+    if (zone.hazardType === 'plume') {
+      const roll = Math.random();
+      kind = roll < 0.46 ? 'plume' : roll < 0.72 ? 'eel' : roll < 0.88 ? 'barracuda' : 'urchin';
+    }
     // Endless: electric eels join the mix deep below the trench floor.
     if (this.endless && y > 280 * PX_PER_METER && Math.random() < 0.3) kind = 'eel';
+    // Endless: thermal plumes vent from the deep abyss floor.
+    if (this.endless && y > 350 * PX_PER_METER && Math.random() < 0.25) kind = 'plume';
     const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     this.hazards.push({
       id: this.nextId++,
@@ -698,9 +717,24 @@ export class DiveScene {
             : 0,
       facing,
       phase: Math.random() * Math.PI * 2,
-      radius: kind === 'eel' ? 13 : kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
-      speed: kind === 'eel' ? 1.7 : kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
+      radius:
+        kind === 'plume' ? 22 : kind === 'eel' ? 13 : kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
+      speed:
+        kind === 'plume'
+          ? 0.72
+          : kind === 'eel'
+            ? 1.7
+            : kind === 'barracuda'
+              ? 1.3
+              : kind === 'jelly'
+                ? 1.0
+                : 0.6
     });
+  }
+
+  private rollSizeFactor(): number {
+    const bonus = this.modifiers.sizeBonus ?? 0;
+    return Math.round(Math.min(1.35, 0.88 + Math.random() * 0.34 + bonus) * 100) / 100;
   }
 
   private spawnFishAt(sp: FishSpecies, x: number, y: number): void {
@@ -708,7 +742,7 @@ export class DiveScene {
     this.fish.push({
       id: this.nextId++,
       species: sp,
-      sizeFactor: Math.round((0.88 + Math.random() * 0.34) * 100) / 100,
+      sizeFactor: this.rollSizeFactor(),
       x: Math.min(this.width - 48, Math.max(48, x)),
       y: Math.min(this.maxLinePx - 12, Math.max(4.5 * PX_PER_METER, y)),
       vx: facing * (46 + Math.random() * 38) * sp.speed,
@@ -769,6 +803,7 @@ export class DiveScene {
       maxLife: 0.5,
       kind: 'ring'
     });
+    this.poolsTriggered += 1;
     audio.playBubble(1.3);
     const side = (): number => (Math.random() < 0.5 ? -1 : 1);
 
@@ -857,7 +892,7 @@ export class DiveScene {
     if (rare && Math.random() < Math.min(0.05, getNamedRareChance(this.mastery) + (this.modifiers.namedRareBonus ?? 0))) {
       namedRare = true;
       f.species = rare;
-      f.sizeFactor = Math.round((1 + Math.random() * 0.15) * 100) / 100;
+      f.sizeFactor = Math.round(Math.min(1.35, 1 + Math.random() * 0.15 + (this.modifiers.sizeBonus ?? 0)) * 100) / 100;
       f.isNew = !this.discoveredSet.has(rare.id);
     }
     let festival = false;
@@ -866,7 +901,7 @@ export class DiveScene {
       if (fsp) {
         festival = true;
         f.species = fsp;
-        f.sizeFactor = Math.round((0.9 + Math.random() * 0.25) * 100) / 100;
+        f.sizeFactor = Math.round(Math.min(1.35, 0.9 + Math.random() * 0.25 + (this.modifiers.sizeBonus ?? 0)) * 100) / 100;
         f.isNew = !this.discoveredSet.has(fsp.id);
       }
     }
@@ -988,7 +1023,8 @@ export class DiveScene {
           shieldBlocksUsed: this.shieldBlocksUsed,
           junkCatches: [...this.junkCatches],
           snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic'),
-          endless: this.endless || undefined
+          endless: this.endless || undefined,
+          poolsTriggered: this.poolsTriggered
         });
       }
       return;
@@ -1104,6 +1140,7 @@ export class DiveScene {
           : 0;
         const catchXp = this.catches.reduce((sum, c) => sum + c.xpEarned, 0);
         const depthBonusXp = Math.round(this.maxDepthReached * 0.6);
+        const totalXp = Math.round((catchXp + depthBonusXp) * (this.modifiers.xpMult ?? 1));
         audio.playSurface();
         this.onFinish({
           zoneId: this.zoneId,
@@ -1111,7 +1148,7 @@ export class DiveScene {
           maxLineDepth: this.maxLineDepth,
           pearlsCollected: this.pearlsCollected,
           bonusPearls,
-          xpGained: catchXp + depthBonusXp,
+          xpGained: totalXp,
           catches: this.catches,
           snapped: false,
           reachedBottom: this.reachedBottom,
@@ -1119,7 +1156,8 @@ export class DiveScene {
           junkCatches: [...this.junkCatches],
           snappedWithMythic: false,
           bossId: getLandedBossId(this.boss, this.bossDef?.id ?? null, false),
-          endless: this.endless || undefined
+          endless: this.endless || undefined,
+          poolsTriggered: this.poolsTriggered
         });
         return;
       }
@@ -1309,6 +1347,7 @@ export class DiveScene {
       for (let i = this.hazards.length - 1; i >= 0; i--) {
         const hz = this.hazards[i];
         const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
+        if (hz.kind === 'plume' && getPlumeStage(hz.phase) !== 'erupting') continue;
         if (d < hz.radius * this.modifiers.hazardRadiusMult + hookR - 2) {
           if (this.shieldCharges > 0) {
             this.shieldCharges -= 1;
@@ -1337,7 +1376,9 @@ export class DiveScene {
           }
 
           const label =
-            hz.kind === 'eel'
+            hz.kind === 'plume'
+              ? 'Scorched by a Thermal Plume!'
+              : hz.kind === 'eel'
               ? 'Shocked by an Electric Eel!'
               : hz.kind === 'barracuda'
               ? 'Snapped by a Barracuda!'
@@ -2083,7 +2124,121 @@ export class DiveScene {
     ctx.restore();
   }
 
+  private drawPlume(ctx: CanvasRenderingContext2D, hz: DiveHazard, sy: number): void {
+    const stage = getPlumeStage(hz.phase);
+    const R = hz.radius;
+    const t = this.time;
+    ctx.save();
+    ctx.translate(hz.x, sy);
+
+    // Dark volcanic vent mound (always present)
+    const drawMound = (crack: number): void => {
+      ctx.fillStyle = '#2b2230';
+      ctx.beginPath();
+      ctx.moveTo(-R * 1.15, R * 0.7);
+      ctx.quadraticCurveTo(-R * 0.8, -R * 0.1, -R * 0.38, -R * 0.4);
+      ctx.lineTo(R * 0.38, -R * 0.4);
+      ctx.quadraticCurveTo(R * 0.8, -R * 0.1, R * 1.15, R * 0.7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.beginPath();
+      ctx.moveTo(-R * 0.9, R * 0.5);
+      ctx.quadraticCurveTo(-R * 0.62, -R * 0.1, -R * 0.34, -R * 0.36);
+      ctx.lineTo(-R * 0.2, -R * 0.36);
+      ctx.quadraticCurveTo(-R * 0.5, 0, -R * 0.6, R * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 140, 70, ${crack})`;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-R * 0.1, -R * 0.36);
+      ctx.lineTo(-R * 0.2, -R * 0.05);
+      ctx.lineTo(R * 0.05, R * 0.25);
+      ctx.moveTo(R * 0.4, R * 0.1);
+      ctx.lineTo(R * 0.55, R * 0.4);
+      ctx.stroke();
+      ctx.fillStyle = '#17111c';
+      ctx.beginPath();
+      ctx.ellipse(0, -R * 0.4, R * 0.38, R * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    if (stage === 'dormant') {
+      drawMound(0.3 + Math.sin(t * 2 + hz.id) * 0.08);
+    } else if (stage === 'telegraph') {
+      const u = (((hz.phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2);
+      const prog = Math.min(1, Math.max(0, (u - 0.45) / 0.2));
+      const rumble = Math.sin(t * 60) * (1 + prog * 1.5);
+      ctx.translate(rumble * 0.5, 0);
+      // Pulsing amber core glow
+      const pulse = 0.6 + Math.sin(t * 14) * 0.25;
+      const cg = ctx.createRadialGradient(0, -R * 0.4, 2, 0, -R * 0.4, R * 1.4);
+      cg.addColorStop(0, `rgba(255, 190, 70, ${0.55 * pulse + 0.2 * prog})`);
+      cg.addColorStop(1, 'rgba(255, 140, 50, 0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(0, -R * 0.4, R * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      drawMound(0.7 + prog * 0.3);
+      // Expanding dashed warning ring aligned to the lethal collision radius
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 190, 80, ${0.55 + prog * 0.4})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([6, 5]);
+      ctx.lineDashOffset = -t * 20;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * (0.7 + prog * 0.42), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = `rgba(255, 210, 100, ${0.6 + 0.3 * pulse})`;
+      ctx.beginPath();
+      ctx.ellipse(0, -R * 0.4, R * 0.28, R * 0.09, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Erupting: fiery burst centered on (0, 0) matching the collision circle
+      const eg = ctx.createRadialGradient(0, 0, 2, 0, 0, R * 1.45);
+      eg.addColorStop(0, 'rgba(255, 240, 190, 0.95)');
+      eg.addColorStop(0.45, 'rgba(255, 120, 50, 0.62)');
+      eg.addColorStop(1, 'rgba(255, 50, 40, 0)');
+      ctx.fillStyle = eg;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      drawMound(1);
+      const tongues = 6;
+      for (let i = 0; i < tongues; i++) {
+        const f = i / (tongues - 1) - 0.5;
+        const h = R * (1.0 + Math.sin(t * 11 + i * 1.7) * 0.18) * (1 - Math.abs(f) * 0.55);
+        const bx = f * R * 1.05;
+        const sway = Math.sin(t * 9 + i) * R * 0.12;
+        ctx.fillStyle = i % 2 ? '#ff4b2e' : '#ff8a3a';
+        ctx.beginPath();
+        ctx.moveTo(bx - R * 0.2, -R * 0.12);
+        ctx.quadraticCurveTo(bx - R * 0.16 + sway, -h * 0.58 - R * 0.1, bx + sway * 1.2, -h - R * 0.16);
+        ctx.quadraticCurveTo(bx + R * 0.16 + sway, -h * 0.58 - R * 0.1, bx + R * 0.2, -R * 0.12);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fff2b8';
+      ctx.beginPath();
+      ctx.ellipse(0, -R * 0.1, R * 0.48, R * 0.52 + Math.sin(t * 12) * 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 90, 60, 0.9)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.08, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawHazard(ctx: CanvasRenderingContext2D, hz: DiveHazard, sy: number): void {
+    if (hz.kind === 'plume') {
+      this.drawPlume(ctx, hz, sy);
+      return;
+    }
     ctx.save();
     ctx.translate(hz.x, sy);
 

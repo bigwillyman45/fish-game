@@ -42,14 +42,17 @@ import { catchOf, freshSave, makeResult } from './helpers';
 
 describe('skill ranks', () => {
   it('exposes the ladder caps', () => {
-    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300, 375]);
+    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300, 375, 450]);
     expect(getSkillCap(0)).toBe(75);
-    expect(getSkillCap(99)).toBe(375);
+    expect(getSkillCap(4)).toBe(375);
+    expect(getSkillCap(5)).toBe(450);
+    expect(getSkillCap(99)).toBe(450);
     expect(getRankForSkill(1)).toBe(0);
     expect(getRankForSkill(75)).toBe(0);
     expect(getRankForSkill(76)).toBe(1);
     expect(getRankForSkill(226)).toBe(3);
     expect(getRankForSkill(301)).toBe(4);
+    expect(getRankForSkill(376)).toBe(5);
   });
 
   it('matches zone skill floors with the catalog', () => {
@@ -83,8 +86,16 @@ describe('getTrainSkillState', () => {
     expect(getTrainSkillState({ anglerSkill: 300, skillRank: 3, level: 44, pearls: 1800 }).reason).toBe('Lv 45 req');
     expect(getTrainSkillState({ anglerSkill: 299, skillRank: 3, level: 60, pearls: 9999 }).canTrain).toBe(false);
   });
-  it('has nothing to train at Master', () => {
-    const s = getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 60, pearls: 9999 });
+  it('Master can train Grandmaster at level 55 with 3400 pearls', () => {
+    const s = getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 55, pearls: 3400 });
+    expect(s.next).toEqual({ rank: 5, name: 'Grandmaster', cap: 450, cost: 3400, requiredLevel: 55 });
+    expect(s.canTrain).toBe(true);
+    expect(getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 54, pearls: 3400 }).reason).toBe('Lv 55 req');
+    expect(getTrainSkillState({ anglerSkill: 374, skillRank: 4, level: 60, pearls: 9999 }).canTrain).toBe(false);
+    expect(getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 55, pearls: 3399 }).reason).toBe('Need 3400 pearls');
+  });
+  it('has nothing to train at Grandmaster', () => {
+    const s = getTrainSkillState({ anglerSkill: 450, skillRank: 5, level: 60, pearls: 9999 });
     expect(s.next).toBeNull();
     expect(s.canTrain).toBe(false);
   });
@@ -136,6 +147,13 @@ describe('dive modifiers', () => {
     const s = freshSave();
     const m = buildDiveModifiers(s);
     expect(m).toEqual({ ...DEFAULT_DIVE_MODIFIERS, effectiveSkill: getBaseEffectiveSkill(s) });
+    expect(m).toMatchObject({
+      steadyCooldownMult: 1,
+      steadyDurationBonus: 0,
+      bossChanceBonus: 0,
+      sizeBonus: 0,
+      xpMult: 1
+    });
   });
 
   it('folds in lures', () => {

@@ -25,6 +25,6 @@ describe('economy', () => {
   });
 
   it('keeps sane table sizes', () => {
-    expect(SPECIES).toHaveLength(26);
+    expect(SPECIES).toHaveLength(32);
   });
 });

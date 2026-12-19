@@ -31,10 +31,11 @@ export const SKILL_RANKS: SkillRankDef[] = [
   { rank: 1, name: 'Journeyman', cap: 150, cost: 120, requiredLevel: 8 },
   { rank: 2, name: 'Expert', cap: 225, cost: 350, requiredLevel: 18 },
   { rank: 3, name: 'Artisan', cap: 300, cost: 900, requiredLevel: 32 },
-  { rank: 4, name: 'Master', cap: 375, cost: 1800, requiredLevel: 45 }
+  { rank: 4, name: 'Master', cap: 375, cost: 1800, requiredLevel: 45 },
+  { rank: 5, name: 'Grandmaster', cap: 450, cost: 3400, requiredLevel: 55 }
 ];
 
-export const MAX_ANGLER_SKILL = 375;
+export const MAX_ANGLER_SKILL = 450;
 
 /** Minimum base Angler Skill required to cast in each zone. */
 export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
@@ -42,7 +43,8 @@ export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
   kelp: 75,
   shipwreck: 150,
   trench: 225,
-  cathedral: 300
+  cathedral: 300,
+  caldera: 375
 };
 
 export const ROD_SKILL_BONUS: Record<string, number> = {
@@ -153,6 +155,9 @@ export interface LureDef {
   luckLevels: number;
   depthBonusM: number;
   pearlMult: number;
+  bossChanceBonus?: number;
+  poolBonus?: number;
+  sizeBonus?: number;
 }
 
 export const LURE_LIST: LureDef[] = [
@@ -203,6 +208,33 @@ export const LURE_LIST: LureDef[] = [
     luckLevels: 0,
     depthBonusM: 0,
     pearlMult: 1.25
+  },
+  {
+    id: 'leviathan_bait',
+    name: 'Leviathan Bell',
+    icon: '🔔',
+    description: '+10 effective skill & +32% Leviathan chance for one cast.',
+    cost: 45,
+    requiredRank: 2,
+    skillBonus: 10,
+    luckLevels: 0,
+    depthBonusM: 0,
+    pearlMult: 1,
+    bossChanceBonus: 0.32
+  },
+  {
+    id: 'feast_chum',
+    name: 'Chum Satchel',
+    icon: '🦐',
+    description: '+1 dive pool & +15% larger fish (better Whopper odds) for one cast.',
+    cost: 36,
+    requiredRank: 3,
+    skillBonus: 0,
+    luckLevels: 0,
+    depthBonusM: 0,
+    pearlMult: 1,
+    poolBonus: 1,
+    sizeBonus: 0.15
   }
 ];
 
@@ -211,7 +243,7 @@ export const LURE_MAP: Record<LureId, LureDef> = Object.fromEntries(
 ) as Record<LureId, LureDef>;
 
 export function emptyLureInventory(): Record<LureId, number> {
-  return { glimmer: 0, siren: 0, deep: 0, pearl: 0 };
+  return { glimmer: 0, siren: 0, deep: 0, pearl: 0, leviathan_bait: 0, feast_chum: 0 };
 }
 
 // ===========================================================================
@@ -229,6 +261,9 @@ export interface BobberDef {
   shieldBonus: number;
   junkPearlMult: number;
   divePearlMult: number;
+  steadyDurationBonus: number;
+  diveXpMult: number;
+  orderPearlMult: number;
 }
 
 const bobber = (
@@ -249,6 +284,9 @@ const bobber = (
   shieldBonus: 0,
   junkPearlMult: 1,
   divePearlMult: 1,
+  steadyDurationBonus: 0,
+  diveXpMult: 1,
+  orderPearlMult: 1,
   ...overrides
 });
 
@@ -293,6 +331,22 @@ export const BOBBER_LIST: BobberDef[] = [
     '+10% pearls collected during dives.',
     'Achievement: Derby Champion',
     { divePearlMult: 1.1 }
+  ),
+  bobber(
+    'magma',
+    'Obsidian Bobber',
+    '🌋',
+    'Steady Line lasts +1.0s longer and +10% dive XP.',
+    'Achievement: Caldera Sovereign',
+    { steadyDurationBonus: 1.0, diveXpMult: 1.1 }
+  ),
+  bobber(
+    'harbor',
+    'Harbor Bell Bobber',
+    '🛎️',
+    '+5% dive pearls and +20% Harbor Order pearl rewards.',
+    'Achievement: Harbor Contractor',
+    { divePearlMult: 1.05, orderPearlMult: 1.2 }
   )
 ];
 
@@ -345,9 +399,14 @@ export function buildDiveModifiers(save: SaveState, date: Date = new Date()): Di
     shieldBonus: bob.shieldBonus,
     junkPearlMult: bob.junkPearlMult * moon.junkPearlMult * (festival.id === 'salvage_tide' ? 2 : 1),
     tugCooldownMult: craft.tugCooldownMult,
-    poolBonus: craft.poolBonus + (festival.id === 'jelly_bloom' ? 1 : 0),
+    poolBonus: craft.poolBonus + (lure?.poolBonus ?? 0) + (festival.id === 'jelly_bloom' ? 1 : 0),
     namedRareBonus: moon.namedRareBonus,
-    junkChanceMult: festival.id === 'salvage_tide' ? 1.5 : 1
+    junkChanceMult: festival.id === 'salvage_tide' ? 1.5 : 1,
+    steadyCooldownMult: craft.steadyCooldownMult,
+    steadyDurationBonus: craft.steadyDurationBonus + bob.steadyDurationBonus,
+    bossChanceBonus: lure?.bossChanceBonus ?? 0,
+    sizeBonus: lure?.sizeBonus ?? 0,
+    xpMult: bob.diveXpMult
   };
 }
 
@@ -363,7 +422,12 @@ export const DEFAULT_DIVE_MODIFIERS: DiveModifiers = {
   tugCooldownMult: 1,
   poolBonus: 0,
   namedRareBonus: 0,
-  junkChanceMult: 1
+  junkChanceMult: 1,
+  steadyCooldownMult: 1,
+  steadyDurationBonus: 0,
+  bossChanceBonus: 0,
+  sizeBonus: 0,
+  xpMult: 1
 };
 
 // ===========================================================================
@@ -390,7 +454,9 @@ export const JUNK_ITEMS: JunkDef[] = [
     icon: '📜',
     pearlValue: 12,
     flavor: '“The fish are biting at dawn. Bring extra worms. — A friend from the surface”'
-  }
+  },
+  { id: 'barnacle_compass', name: 'Barnacle Compass', icon: '🧭', pearlValue: 8, flavor: 'Its needle stubbornly points straight down.' },
+  { id: 'sunken_locket', name: 'Tarnished Locket', icon: '📿', pearlValue: 16, flavor: 'Inside is a tiny painted sketch of a smiling pufferfish.' }
 ];
 
 export const JUNK_MAP: Record<string, JunkDef> = Object.fromEntries(JUNK_ITEMS.map((j) => [j.id, j]));
@@ -528,6 +594,30 @@ export const RARE_SPECIES: FishSpecies[] = [
     xpValue: 3200,
     fleeStrength: 0.88,
     note: 'A crowned serpent said to conduct the coral choir. Few ever hear it sing twice.',
+    namedRare: true
+  },
+  {
+    id: 'caldera_empress',
+    name: 'The Caldera Empress',
+    zone: 'caldera',
+    rarity: 'mythic',
+    shape: 'octopus',
+    pattern: 'biolum',
+    bodyColor: '#7a183b',
+    bellyColor: '#ffd1a8',
+    finColor: '#ff7847',
+    patternColor: '#ffe57a',
+    eyeColor: '#fff3b0',
+    glowColor: '#ff9c6e',
+    baseSize: 86,
+    speed: 0.82,
+    depthPref: [0.35, 0.98],
+    diveDepthMin: 0.48,
+    pearlRate: 270,
+    sellValue: 5200,
+    xpValue: 4400,
+    fleeStrength: 0.9,
+    note: 'A crowned volcanic octopus draped in embers. Legends say it tends the deepest vents.',
     namedRare: true
   }
 ];

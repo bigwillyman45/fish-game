@@ -1,4 +1,4 @@
-import { isWhopper, morphCount } from './hatchery';
+import { getMasteryStars, isWhopper, morphCount } from './hatchery';
 import { SPECIES, ZONES, getZoneSpecies } from './catalog';
 import { JUNK_ITEMS, MAX_ANGLER_SKILL } from './fishing';
 import type { BobberId, SaveState, ZoneId } from '../types';
@@ -198,6 +198,57 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'night_owl', name: 'Night Owl', description: 'Finish a dive under the Full Moon.',
     pearls: 60, rewardText: '+60 pearls', check: save => (save.stats.fullMoonDives ?? 0) >= 1
+  },
+  {
+    id: 'grandmaster_rank',
+    name: 'Tide Sovereign',
+    description: 'Train the Grandmaster rank at the Dock Trainer (skill cap 450).',
+    rewardText: '+500 pearls · Title: Tide Sovereign',
+    pearls: 500,
+    title: 'Tide Sovereign',
+    check: (save) => save.skillRank >= 5
+  },
+  zoneAchievement('caldera', 'zone_caldera', 'Thermal Caldera Scholar', 750),
+  {
+    id: 'caldera_slayer',
+    name: 'Caldera Sovereign',
+    description: 'Land The Magma Sovereign in Thermal Caldera.',
+    rewardText: '+300 pearls · Unlocks Obsidian Bobber · Title: Caldera Sovereign',
+    pearls: 300,
+    unlockBobber: 'magma',
+    title: 'Caldera Sovereign',
+    check: (save) => (save.leviathansDefeated?.leviathan_caldera ?? 0) > 0
+  },
+  {
+    id: 'harbor_contractor',
+    name: 'Harbor Contractor',
+    description: 'Complete 10 Harbor Orders.',
+    rewardText: '+150 pearls · Unlocks Harbor Bell Bobber · Title: Harbor Hand',
+    pearls: 150,
+    unlockBobber: 'harbor',
+    title: 'Harbor Hand',
+    check: (save) => (save.stats.ordersCompleted ?? 0) >= 10
+  },
+  {
+    id: 'fashion_icon',
+    name: 'Fashion Icon',
+    description: 'Unlock 4 colour sets and 4 accessories.',
+    rewardText: '+120 pearls · Title: Reef Stylist',
+    pearls: 120,
+    title: 'Reef Stylist',
+    check: (save) =>
+      (save.ownedDyes ?? []).filter((d) => d !== 'natural').length >= 4 &&
+      (save.ownedAccessories ?? []).filter((a) => a !== 'none').length >= 4
+  },
+  {
+    id: 'species_master',
+    name: 'Species Master',
+    description: 'Reach 3-star mastery on 5 Field Guide species.',
+    rewardText: '+200 pearls · Title: Ocean Scholar',
+    pearls: 200,
+    title: 'Ocean Scholar',
+    check: (save) =>
+      SPECIES.filter((s) => getMasteryStars(save.discoveries[s.id]?.count ?? 0) >= 3).length >= 5
   }
 ];
 

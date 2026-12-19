@@ -118,6 +118,12 @@ export function drawFish(
     case 'sleek':
       drawSleekFish(ctx, species, r, wag, finFlutter);
       break;
+    case 'octopus':
+      drawOctopus(ctx, species, r, wag, finFlutter, phase);
+      break;
+    case 'turtle':
+      drawTurtle(ctx, species, r, wag, finFlutter, phase);
+      break;
     case 'round':
     default:
       drawRoundFish(ctx, species, r, wag, finFlutter);
@@ -126,8 +132,20 @@ export function drawFish(
 
   // Happy blush when recently fed/tapped
   if (happy > 0.05 && species.shape !== 'ray') {
-    const blushX = species.shape === 'seahorse' ? r * 0.25 : r * 0.36;
-    const blushY = species.shape === 'seahorse' ? -r * 0.34 : r * 0.1;
+    const blushX =
+      species.shape === 'seahorse'
+        ? r * 0.25
+        : species.shape === 'octopus'
+          ? r * 0.34
+          : species.shape === 'turtle'
+            ? r * 0.72
+            : r * 0.36;
+    const blushY =
+      species.shape === 'seahorse'
+        ? -r * 0.34
+        : species.shape === 'octopus' || species.shape === 'turtle'
+          ? -r * 0.02
+          : r * 0.1;
     ctx.save();
     ctx.globalAlpha = 0.48 * happy;
     ctx.fillStyle = '#ff92a5';
@@ -184,6 +202,35 @@ function drawShapePath(
     ctx.beginPath();
     ctx.arc(r * 0.12, -r * 0.52, r * 0.34, 0, Math.PI * 2);
     ctx.ellipse(-r * 0.02, r * 0.1, r * 0.36, r * 0.54, 0.12, 0, Math.PI * 2);
+    if (fill) ctx.fill();
+    return;
+  }
+  if (s.shape === 'octopus') {
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.06, -r * 0.24, r * 0.72, r * 0.62, 0, 0, Math.PI * 2);
+    for (let i = 0; i < 5; i++) {
+      const sx = -r * 0.5 + i * r * 0.22;
+      ctx.moveTo(sx - r * 0.1, r * 0.1);
+      ctx.quadraticCurveTo(sx - r * 0.5, r * 0.55, sx - r * 0.34 + Math.sin(i + wag) * r * 0.1, r * 0.95);
+      ctx.lineTo(sx - r * 0.2, r * 0.95);
+      ctx.quadraticCurveTo(sx - r * 0.2, r * 0.5, sx + r * 0.1, r * 0.1);
+      ctx.closePath();
+    }
+    if (fill) ctx.fill();
+    return;
+  }
+  if (s.shape === 'turtle') {
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.82, r * 0.26);
+    ctx.bezierCurveTo(-r * 0.82, -r * 0.85, r * 0.82, -r * 0.85, r * 0.82, r * 0.26);
+    ctx.quadraticCurveTo(0, r * 0.46, -r * 0.82, r * 0.26);
+    ctx.closePath();
+    ctx.moveTo(r * 1.3, -r * 0.07);
+    ctx.ellipse(r * 0.98, -r * 0.07, r * 0.32, r * 0.27, 0, 0, Math.PI * 2);
+    ctx.moveTo(r * 0.5, r * 0.3);
+    ctx.ellipse(r * 0.58, r * 0.6, r * 0.2, r * 0.42, -0.7, 0, Math.PI * 2);
+    ctx.moveTo(-r * 0.3, r * 0.4);
+    ctx.ellipse(-r * 0.4, r * 0.58, r * 0.14, r * 0.3, 0.2, 0, Math.PI * 2);
     if (fill) ctx.fill();
     return;
   }
@@ -837,6 +884,187 @@ function drawLanternFish(
   drawEye(ctx, rx * 0.44, -ry * 0.18, r * 0.2, s.eyeColor);
 }
 
+function drawOctopus(
+  ctx: CanvasRenderingContext2D,
+  s: FishSpecies,
+  r: number,
+  wag: number,
+  flutter: number,
+  phase: number
+): void {
+  const mx = -r * 0.06;
+  const my = -r * 0.24;
+  const rx = r * 0.72;
+  const ry = r * 0.62;
+
+  // Five smoothly waving tentacles trailing down/left
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    const sx = mx - rx * 0.62 + t * rx * 1.2;
+    const sy = my + ry * 0.55;
+    const w = phase * 1.3 - i * 0.85;
+    const len = r * (0.95 + (i % 2) * 0.12);
+    const ex = sx - r * 0.34 - t * r * 0.1 + Math.sin(w) * r * 0.16;
+    const ey = sy + len;
+    const c1x = sx - r * 0.06 + Math.sin(w + 1.2) * r * 0.2;
+    const c1y = sy + len * 0.35;
+    const c2x = sx - r * 0.38 + Math.sin(w) * r * 0.22;
+    const c2y = sy + len * 0.72;
+    ctx.strokeStyle = i % 2 === 0 ? s.bodyColor : s.bellyColor;
+    ctx.lineWidth = Math.max(3, r * 0.2);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, ex, ey);
+    ctx.stroke();
+    // Tiny suckers
+    ctx.fillStyle = s.bellyColor;
+    for (let k = 1; k <= 3; k++) {
+      const u = 0.25 + k * 0.2;
+      const iu = 1 - u;
+      const px = iu * iu * iu * sx + 3 * iu * iu * u * c1x + 3 * iu * u * u * c2x + u * u * u * ex;
+      const py = iu * iu * iu * sy + 3 * iu * iu * u * c1y + 3 * iu * u * u * c2y + u * u * u * ey;
+      ctx.beginPath();
+      ctx.arc(px + r * 0.02, py, Math.max(1, r * 0.035), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Dumbo ear-fins
+  ctx.fillStyle = s.finColor;
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(mx + side * rx * 0.86, my - ry * 0.28);
+    ctx.rotate(side * (0.5 + flutter * 1.6) - side * 0.2);
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath();
+    ctx.ellipse(side * r * 0.14, 0, r * 0.26, r * 0.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Plump mantle
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(mx, my, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = makeBodyGrad(ctx, s, r);
+  ctx.fill();
+  ctx.clip();
+  ctx.translate(mx, my);
+  applyPattern(ctx, s, rx, ry);
+  drawGloss(ctx, rx, ry);
+  ctx.restore();
+
+  // Sweet smile + eye
+  ctx.strokeStyle = 'rgba(20, 30, 42, 0.42)';
+  ctx.lineWidth = Math.max(1.2, r * 0.07);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(mx + rx * 0.48, my + ry * 0.38, r * 0.1, 0.3, 2.3);
+  ctx.stroke();
+  drawEye(ctx, mx + rx * 0.62, my + ry * 0.02 + wag * r * 0.02, r * 0.2, s.eyeColor);
+}
+
+function drawTurtle(
+  ctx: CanvasRenderingContext2D,
+  s: FishSpecies,
+  r: number,
+  wag: number,
+  flutter: number,
+  phase: number
+): void {
+  const rx = r * 0.82;
+  const ry = r * 0.58;
+  const row = Math.sin(phase * 0.9);
+
+  ctx.fillStyle = s.finColor;
+  // Tiny tail
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.88, r * 0.02);
+  ctx.quadraticCurveTo(-rx * 1.2, r * 0.02 + wag * r * 0.2, -rx * 1.28, r * 0.12 + wag * r * 0.3);
+  ctx.quadraticCurveTo(-rx * 1.05, r * 0.14, -rx * 0.85, r * 0.16);
+  ctx.closePath();
+  ctx.fill();
+
+  // Back flipper
+  ctx.save();
+  ctx.translate(-rx * 0.55, ry * 0.7);
+  ctx.rotate(0.5 - row * 0.3 + flutter * 0.3);
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.06, r * 0.14, r * 0.14, r * 0.3, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Front flipper (sweeping)
+  ctx.save();
+  ctx.translate(rx * 0.42, ry * 0.64);
+  ctx.rotate(-0.15 + row * 0.5);
+  ctx.beginPath();
+  ctx.ellipse(r * 0.16, r * 0.18, r * 0.2, r * 0.42, -0.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Head (peeking right)
+  const hx = rx * 0.98;
+  const hy = -ry * 0.12;
+  ctx.fillStyle = s.bodyColor;
+  ctx.beginPath();
+  ctx.ellipse(hx, hy, r * 0.32, r * 0.27, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = s.bellyColor;
+  ctx.beginPath();
+  ctx.ellipse(hx + r * 0.04, hy + r * 0.12, r * 0.24, r * 0.12, 0, 0, Math.PI);
+  ctx.fill();
+
+  // Domed carapace
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-rx, ry * 0.45);
+  ctx.bezierCurveTo(-rx, -ry * 1.45, rx, -ry * 1.45, rx, ry * 0.45);
+  ctx.quadraticCurveTo(0, ry * 0.8, -rx, ry * 0.45);
+  ctx.closePath();
+  ctx.fillStyle = makeBodyGrad(ctx, s, r);
+  ctx.fill();
+  ctx.clip();
+  applyPattern(ctx, s, rx, ry);
+  // Scute ridges
+  ctx.strokeStyle = 'rgba(20, 40, 40, 0.22)';
+  ctx.lineWidth = Math.max(1.2, r * 0.05);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.4, -ry * 1.0);
+  ctx.lineTo(-rx * 0.3, ry * 0.6);
+  ctx.moveTo(rx * 0.3, -ry * 1.0);
+  ctx.lineTo(rx * 0.25, ry * 0.6);
+  ctx.moveTo(-rx * 0.95, -ry * 0.1);
+  ctx.quadraticCurveTo(0, -ry * 0.35, rx * 0.95, -ry * 0.1);
+  ctx.stroke();
+  drawGloss(ctx, rx, ry);
+  ctx.restore();
+
+  // Soft rim highlight
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+  ctx.lineWidth = Math.max(1.5, r * 0.06);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.86, -ry * 0.35);
+  ctx.bezierCurveTo(-rx * 0.7, -ry * 1.12, rx * 0.5, -ry * 1.12, rx * 0.8, -ry * 0.4);
+  ctx.stroke();
+  ctx.restore();
+
+  // Face
+  ctx.strokeStyle = 'rgba(20, 30, 42, 0.45)';
+  ctx.lineWidth = Math.max(1.2, r * 0.06);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(hx + r * 0.14, hy + r * 0.06, r * 0.1, 0.3, 2.2);
+  ctx.stroke();
+  drawEye(ctx, hx + r * 0.1, hy - r * 0.06, r * 0.13, s.eyeColor);
+}
+
 function drawSeaDragon(
   ctx: CanvasRenderingContext2D,
   s: FishSpecies,
@@ -914,11 +1142,27 @@ export function getFishThumbnail(
   canvas.height = 96;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    const scale = species.shape === 'betta' || species.shape === 'dragon' ? 1.0 : 1.18;
+    const baseScale =
+      species.shape === 'betta' || species.shape === 'dragon'
+        ? 1.0
+        : species.shape === 'octopus'
+          ? 0.92
+          : species.shape === 'turtle'
+            ? 0.98
+            : 1.18;
+    // Normalize giant named rares (baseSize up to 118) so they fit inside 128x96 with room for accessories.
+    const fit = Math.min(1, 28 / Math.max(1, species.baseSize));
     drawFish(ctx, getDyedSpecies(species, dyeId, morphId), {
-      x: species.shape === 'betta' || species.shape === 'dragon' ? 72 : 66,
-      y: 48,
-      scale,
+      x:
+        species.shape === 'betta' || species.shape === 'dragon'
+          ? 72
+          : species.shape === 'turtle'
+            ? 60
+            : species.shape === 'octopus'
+              ? 70
+              : 66,
+      y: species.shape === 'octopus' ? 40 : species.shape === 'turtle' ? 46 : 48,
+      scale: baseScale * fit,
       facing: 1,
       phase: 0.4,
       silhouetteOnly: !unlocked,

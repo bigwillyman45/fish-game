@@ -60,7 +60,7 @@ import type { DiveResult } from '../types';
 
 describe('Master rank and deeper line', () => {
   it('adds the Master rank at skill 375', () => {
-    expect(MAX_ANGLER_SKILL).toBe(375);
+    expect(MAX_ANGLER_SKILL).toBe(450);
     expect(SKILL_RANKS[4]).toEqual({ rank: 4, name: 'Master', cap: 375, cost: 1800, requiredLevel: 45 });
     const st = getTrainSkillState({ anglerSkill: 300, skillRank: 3, level: 45, pearls: 1800 });
     expect(st.canTrain).toBe(true);
@@ -82,7 +82,7 @@ describe('Master rank and deeper line', () => {
 describe('Coral Cathedral', () => {
   it('is the fifth zone with a skill floor of 300', () => {
     expect(ZONE_SKILL_FLOOR.cathedral).toBe(300);
-    expect(ZONES.map((z) => z.id)).toEqual(['shallow', 'kelp', 'shipwreck', 'trench', 'cathedral']);
+    expect(ZONES.map((z) => z.id)).toEqual(['shallow', 'kelp', 'shipwreck', 'trench', 'cathedral', 'caldera']);
     const z = ZONE_MAP.cathedral;
     expect(z).toMatchObject({ requiredSkill: 300, maxDepthMeters: 360, minLineDepth: 210, unlockCost: 2600, requiredSpecies: 14, hazardType: 'eel' });
     expect(ZONES.every((zone) => zone.requiredSkill === ZONE_SKILL_FLOOR[zone.id])).toBe(true);
@@ -91,7 +91,7 @@ describe('Coral Cathedral', () => {
   it('has 6 species (2 common, 2 uncommon, 1 rare, 1 mythic) rising from 0.05 to 0.62', () => {
     const list = getZoneSpecies('cathedral');
     expect(list).toHaveLength(6);
-    expect(SPECIES).toHaveLength(26);
+    expect(SPECIES).toHaveLength(32);
     const by = (r: string) => list.filter((s) => s.rarity === r).length;
     expect([by('common'), by('uncommon'), by('rare'), by('mythic')]).toEqual([2, 2, 1, 1]);
     const mins = list.map((s) => s.diveDepthMin).sort((a, b) => a - b);
@@ -103,17 +103,18 @@ describe('Coral Cathedral', () => {
 });
 
 describe('leviathan data', () => {
-  it('defines five bosses with the spec ids, trophies and rewards', () => {
+  it('defines six bosses with the spec ids, trophies and rewards', () => {
     expect(LEVIATHANS.map((l) => l.id)).toEqual([
       'leviathan_shallow',
       'leviathan_kelp',
       'leviathan_shipwreck',
       'leviathan_trench',
-      'leviathan_cathedral'
+      'leviathan_cathedral',
+      'leviathan_caldera'
     ]);
-    expect(LEVIATHANS.map((l) => l.trophyId)).toEqual(['pincer', 'frond', 'spyglass', 'maw_fang', 'seraph_feather']);
-    expect(LEVIATHANS.map((l) => l.rewardPearls)).toEqual([150, 300, 500, 800, 1200]);
-    expect(LEVIATHANS.map((l) => l.rewardXp)).toEqual([150, 300, 500, 800, 1200]);
+    expect(LEVIATHANS.map((l) => l.trophyId)).toEqual(['pincer', 'frond', 'spyglass', 'maw_fang', 'seraph_feather', 'ember_core']);
+    expect(LEVIATHANS.map((l) => l.rewardPearls)).toEqual([150, 300, 500, 800, 1200, 1600]);
+    expect(LEVIATHANS.map((l) => l.rewardXp)).toEqual([150, 300, 500, 800, 1200, 1600]);
     for (const l of LEVIATHANS) {
       expect(l.species.id).toBe(l.id);
       expect(l.species.rarity).toBe('mythic');
@@ -229,13 +230,23 @@ describe('leviathan encounter state machine', () => {
 
 describe('Tackle Bench', () => {
   it('merges crafted recipes into modifiers', () => {
-    expect(getCraftedModifiers([])).toEqual({ tugCooldownMult: 1, poolBonus: 0, pearlMult: 1, depthBonusMeters: 0, luckLevels: 0 });
+    expect(getCraftedModifiers([])).toEqual({
+      tugCooldownMult: 1,
+      poolBonus: 0,
+      pearlMult: 1,
+      depthBonusMeters: 0,
+      luckLevels: 0,
+      steadyCooldownMult: 1,
+      steadyDurationBonus: 0
+    });
     const all = getCraftedModifiers(CRAFT_RECIPES.map((r) => r.id));
     expect(all.tugCooldownMult).toBeCloseTo(0.75);
     expect(all.poolBonus).toBe(1);
     expect(all.pearlMult).toBeCloseTo(1.1);
     expect(all.depthBonusMeters).toBe(12);
     expect(all.luckLevels).toBe(1);
+    expect(all.steadyCooldownMult).toBeCloseTo(0.75);
+    expect(all.steadyDurationBonus).toBeCloseTo(0.8);
     expect(getCraftedModifiers(['tidecaller_rod', 'tidecaller_rod', 'nope']).tugCooldownMult).toBeCloseTo(0.75);
   });
 

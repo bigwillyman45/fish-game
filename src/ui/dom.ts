@@ -25,15 +25,21 @@ import {
 } from '../data/catalog';
 import { ACHIEVEMENTS, TITLES, getZoneBonusPct } from '../data/achievements';
 import {
-  BOBBER_LIST, DERBY_CASTS, DERBY_TIERS, JUNK_ITEMS, LURE_LIST, RARE_SPECIES, SKILL_RANKS,
+  BOBBER_LIST, DERBY_CASTS, DERBY_TIERS, JUNK_ITEMS, JUNK_MAP, LURE_LIST, LURE_MAP, RARE_SPECIES, SKILL_RANKS,
   ensureDerbyWeek, getBaseEffectiveSkill, getDailyQuest, getDerbyTierDef, getEquippedLureDef,
   getRodSkillBonus, getTrainSkillState, isDailyComplete
 } from '../data/fishing';
+import {
+  ORDER_REROLL_COST,
+  getOrderHighlightZones,
+  getOrderPearlPayout,
+  isOrderComplete
+} from '../data/orders';
 import { ACCESSORY_LIST, DYE_LIST, getAccessoryDef, getDyeDef } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
 import { CRAFT_RECIPES, getCraftCheck } from '../data/crafting';
 import { LEVIATHANS, LEVIATHAN_MAP, getTrophyName } from '../data/leviathans';
-import { ENDLESS_LINE_METERS, getEndlessLockReason } from '../gameLogic';
+import { ENDLESS_LINE_METERS, countDiscoveredSpecies, getEndlessLockReason } from '../gameLogic';
 import {
   breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
@@ -69,6 +75,8 @@ export interface UIActions {
   onSelectLure: (id: LureId | null) => void;
   onEquipBobber: (id: BobberId) => void;
   onClaimDaily: () => void;
+  onClaimOrder: (orderId: string) => void;
+  onRerollOrder: (orderId: string) => void;
   onEnterDerby: () => void;
   onClaimDerby: () => void;
   onEquipTitle: (id: string | null) => void;
@@ -375,6 +383,7 @@ export class GameUI {
       mu: hud.muted,
       photo: this.photoMode,
       daily: save.daily,
+      orders: [save.orders, save.stats.ordersCompleted, hud.claimableOrders],
       derby: save.derby,
       ocean: [
         hud.moonPhase, hud.festivalId, save.festivalCatches,
@@ -743,11 +752,12 @@ export class GameUI {
           ${hud.muted ? ICONS.soundOff : ICONS.soundOn}
         </button>
       </div>
-      <div class="hud-row">
+      <div class="hud-row angler-row">
         <button type="button" class="skill-pill" id="btn-angler">
           ${ICONS.fish}
           <span>${hud.skillRankName} ${hud.anglerSkill}/${hud.skillCap}${meter(hud.anglerSkill, hud.skillCap)}</span>
           ${hud.anglerSkill >= hud.skillCap && getTrainSkillState(save).canTrain ? '<span class="skill-train-hint">Train!</span>' : ''}
+          ${hud.dailyClaimable || hud.claimableOrders > 0 ? `<span class="order-ready-pill">${(hud.dailyClaimable ? 1 : 0) + hud.claimableOrders} Ready</span>` : ''}
         </button>
         ${hud.titleName ? `<span class="equipped-title">${escapeHtml(hud.titleName)}</span>` : ''}
       </div>
@@ -954,10 +964,11 @@ export class GameUI {
     );
     const body = document.createElement('div');
     body.className = 'sheet-body';
-    const discoveredCount = Object.keys(save.discoveries).length;
+    const discoveredCount = countDiscoveredSpecies(save.discoveries);
 
     const noBait = save.bait <= 0;
     const noStamina = save.stamina <= 0;
+    const orderZones = getOrderHighlightZones(save);
 
     for (const z of ZONES) {
       const unlocked = save.unlockedZones.includes(z.id);
@@ -974,6 +985,7 @@ export class GameUI {
         <div class="card-col">
           <div class="card-title">
             <span>${z.name}</span>
+            ${unlocked && orderZones.has(z.id) ? `<span class="badge order-zone-badge">Order</span>` : ''}
             ${skillLocked ? `<span class="badge lock-badge">Skill ${z.requiredSkill}</span>` : ''}
           </div>
           <div class="card-desc" style="color:rgba(240,253,255,0.86)">${z.subtitle}</div>
@@ -1109,6 +1121,17 @@ export class GameUI {
           result.endlessNewRecord ? ' · New record!' : ''
         }</div>`
       );
+    }
+    if ((result.junkCatches?.length ?? 0) > 0) {
+      const counts = new Map<string, number>();
+      for (const id of result.junkCatches!) {
+        const name = JUNK_MAP[id]?.name ?? id;
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+      const summary = Array.from(counts.entries())
+        .map(([name, count]) => `${escapeHtml(name)}${count > 1 ? ` ×${count}` : ''}`)
+        .join(', ');
+      lines.push(`<div class="junk-salvaged">Salvaged: ${summary}</div>`);
     }
     if (lines.length === 0) return null;
     const el = document.createElement('div');
@@ -1308,6 +1331,36 @@ export class GameUI {
       ${q.description} · ${daily.progress}/${q.target}${meter(daily.progress, q.target)}
       Reward: ${q.rewardText}${daily.claimed ? '<br>Claimed today - come back tomorrow.' : ''}`);
     if (!daily.claimed) this.action(quest, 'Claim', () => this.actions.onClaimDaily(), !isDailyComplete(daily));
+
+    this.section(body, 'Harbor Orders · Completed ' + save.stats.ordersCompleted);
+    for (const order of save.orders) {
+      const bonusParts: string[] = [];
+      if (order.rewardBait) bonusParts.push(`+${order.rewardBait} bait`);
+      if (order.rewardFood) bonusParts.push(`+${order.rewardFood} food`);
+      if (order.rewardLure) bonusParts.push(`+1 ${LURE_MAP[order.rewardLure]?.name ?? order.rewardLure}`);
+      const bonusText = bonusParts.join(' · ');
+      const payout = getOrderPearlPayout(save, order);
+      const done = isOrderComplete(order);
+      const card = this.entry(
+        body,
+        escapeHtml(order.title),
+        `${escapeHtml(order.description)} · ${order.progress}/${order.target}${meter(order.progress, order.target)}` +
+          `Reward: +${payout} pearls · +${order.rewardXp} XP${bonusText ? ` · ${escapeHtml(bonusText)}` : ''}`
+      );
+      card.classList.add('order-card');
+      if (done) card.classList.add('order-done');
+
+      const actions = document.createElement('div');
+      actions.className = 'order-actions';
+      actions.innerHTML =
+        `<button type="button" class="btn btn-primary" data-act="claim"${done ? '' : ' disabled'}>Claim</button>` +
+        (!done
+          ? `<button type="button" class="btn btn-ghost" data-act="reroll"${save.pearls < ORDER_REROLL_COST ? ' disabled' : ''}>Reroll · ${ORDER_REROLL_COST}</button>`
+          : '');
+      actions.querySelector('[data-act="claim"]')?.addEventListener('click', () => this.actions.onClaimOrder(order.id));
+      actions.querySelector('[data-act="reroll"]')?.addEventListener('click', () => this.actions.onRerollOrder(order.id));
+      card.appendChild(actions);
+    }
 
     const derby = ensureDerbyWeek(save.derby);
     const tier = getDerbyTierDef(derby.rewardTier);

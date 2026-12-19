@@ -883,7 +883,15 @@ body {
   border-radius: 12px;
   padding: 3px 6px;
 }
-.equipped-title { color: var(--accent-gold); font-size: 11px; }
+.angler-row { flex-wrap: wrap; }
+.equipped-title {
+  color: var(--accent-gold);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .level-xp-bar, .skill-bar, .bond-bar, .hunger-bar-wrap {
   display: block;
@@ -1094,3 +1102,57 @@ div.swatch-face { cursor: default; }
   .ocean-pill { font-size: 10px; padding: 3px 7px; }
 }
 .fish-actions .btn[data-act="donate"] { font-size: 11px; }
+
+/* Thermal Caldera & Harbor Orders (Drop 4) */
+.order-ready-pill {
+  margin-left: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent-mint), var(--accent-aqua));
+  color: #092634;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: 0 0 10px rgba(108, 240, 179, 0.45);
+}
+
+.order-zone-badge {
+  background: rgba(108, 240, 179, 0.24);
+  border: 1px solid rgba(108, 240, 179, 0.6);
+  color: #caffea;
+}
+
+.order-card.order-done {
+  border-color: rgba(108, 240, 179, 0.65);
+  background: linear-gradient(135deg, rgba(46, 224, 211, 0.16), rgba(108, 240, 179, 0.12));
+  box-shadow: 0 0 16px rgba(108, 240, 179, 0.16);
+}
+
+.order-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.order-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.junk-salvaged {
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(85, 230, 224, 0.12);
+  border: 1px solid rgba(196, 245, 255, 0.28);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.35;
+}

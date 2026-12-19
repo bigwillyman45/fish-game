@@ -120,6 +120,19 @@ export const LEVIATHANS: LeviathanDef[] = [
     { pattern: 'gold_rim', bodyColor: '#1b0f3a', bellyColor: '#4a2a80', finColor: '#8a4ad0', patternColor: '#ffd36a', eyeColor: '#fff2a8', glowColor: '#ffb8f0' },
     190,
     'Six shadowy wings beat in time with the singing coral.'
+  ),
+  boss(
+    'caldera',
+    'dragon',
+    'The Magma Sovereign',
+    'Heart of the Thermal Vent',
+    'ember_core',
+    'Sovereign Ember Core',
+    'A fist-sized crystal of sea glass that never loses its warmth.',
+    1600,
+    { pattern: 'gold_rim', bodyColor: '#240b18', bellyColor: '#66202e', finColor: '#b83c24', patternColor: '#ffbe4f', eyeColor: '#ffe985', glowColor: '#ff7d47' },
+    205,
+    'A blazing obsidian wyrm crowned in molten gold.'
   )
 ];
 
@@ -175,9 +188,14 @@ export function createBossState(): BossState {
 }
 
 /** Decide whether a leviathan lurks this dive. `random` is injectable for tests. */
-export function rollBoss(forced: boolean, endless: boolean, random: () => number = Math.random): boolean {
+export function rollBoss(
+  forced: boolean,
+  endless: boolean,
+  random: () => number = Math.random,
+  bonusChance = 0
+): boolean {
   if (endless) return false;
-  return forced || random() < BOSS_CHANCE;
+  return forced || random() < Math.min(0.85, BOSS_CHANCE + Math.max(0, bonusChance));
 }
 
 export function shouldBossAwaken(hookY: number, maxLinePx: number): boolean {

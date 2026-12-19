@@ -2,7 +2,7 @@ import type { Egg, MorphId, Visitor } from './data/hatchery';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { FestivalId, MoonPhaseId } from './data/ocean';
 
-export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral';
+export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral' | 'caldera';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'mythic';
 
@@ -17,7 +17,9 @@ export type FishShape =
   | 'ray'
   | 'seahorse'
   | 'lantern'
-  | 'dragon';
+  | 'dragon'
+  | 'octopus'
+  | 'turtle';
 
 export type FishPattern =
   | 'stripes'
@@ -74,7 +76,7 @@ export interface ZoneDef {
   wallColor: string;
   wallHighlight: string;
   lightColor: string;
-  hazardType: 'jelly' | 'urchin' | 'jelly_shark' | 'deep_mix' | 'eel';
+  hazardType: 'jelly' | 'urchin' | 'jelly_shark' | 'deep_mix' | 'eel' | 'plume';
   hazardDensity: number;
   pearlMultiplier: number;
   badgeColor: string;
@@ -94,7 +96,9 @@ export type DecorKind =
   | 'anchor'
   | 'ruins'
   | 'volcano'
-  | 'crystal';
+  | 'crystal'
+  | 'lantern_post'
+  | 'thermal_vent';
 
 export interface DecorDef {
   id: string;
@@ -246,6 +250,10 @@ export interface SaveState {
   museumDonated: Record<string, number>;
   museumClaimed: number[];
   festivalCatches: Record<string, number>;
+
+  // --- Thermal Caldera & Harbor Orders (Drop 4) ---
+  orders: OrderSlot[];
+  orderSeq: number;
 }
 
 export interface DiveCatchItem {
@@ -283,6 +291,8 @@ export interface DiveResult {
   endlessScore?: number;
   /** Set by the game when this endless score beat the previous best. */
   endlessNewRecord?: boolean;
+  /** Number of interactive dive pools triggered during this dive. */
+  poolsTriggered?: number;
 }
 
 export type GameMode = 'aquarium' | 'dive';
@@ -295,9 +305,32 @@ export type ShopTab = 'supplies' | 'upgrades' | 'angler' | 'decor' | 'themes';
 // Angler progression (WoW-style fishing skill)
 // ---------------------------------------------------------------------------
 
-export type LureId = 'glimmer' | 'siren' | 'deep' | 'pearl';
+export type LureId = 'glimmer' | 'siren' | 'deep' | 'pearl' | 'leviathan_bait' | 'feast_chum';
 
-export type BobberId = 'plain' | 'pearl' | 'lantern' | 'shield' | 'salvager' | 'champion';
+export type BobberId = 'plain' | 'pearl' | 'lantern' | 'shield' | 'salvager' | 'champion' | 'magma' | 'harbor';
+
+export type OrderKind =
+  | 'catch_species'
+  | 'catch_rarity'
+  | 'zone_haul'
+  | 'reach_depth'
+  | 'dive_pearls'
+  | 'trigger_pool';
+
+export interface OrderSlot {
+  id: string;
+  kind: OrderKind;
+  title: string;
+  description: string;
+  targetId?: string;
+  target: number;
+  progress: number;
+  rewardPearls: number;
+  rewardXp: number;
+  rewardBait?: number;
+  rewardFood?: number;
+  rewardLure?: LureId;
+}
 
 export type DailyQuestId = 'land_fish_3' | 'land_rare_1' | 'collect_pearls_25' | 'land_fish_6';
 
@@ -332,6 +365,8 @@ export interface SaveStats {
   snapsWithMythic: number;
   festivalCatches: number;
   fullMoonDives: number;
+  ordersCompleted: number;
+  poolsTriggered: number;
 }
 
 /** One-cast modifiers derived from the selected lure, equipped bobber and skill. */
@@ -352,6 +387,16 @@ export interface DiveModifiers {
   namedRareBonus: number;
   /** Multiplier on the junk chance (Salvage Tide festival). */
   junkChanceMult: number;
+  /** Multiplier on Steady Line cooldown (Tackle Bench). */
+  steadyCooldownMult: number;
+  /** Extra seconds added to Steady Line duration (Tackle Bench / Bobber). */
+  steadyDurationBonus: number;
+  /** Extra chance added to leviathan spawning (Lure). */
+  bossChanceBonus: number;
+  /** Added size factor bonus for spawned fish (Chum Satchel). */
+  sizeBonus: number;
+  /** Multiplier on dive XP earned when surfacing (Bobber). */
+  xpMult: number;
   /** Endless Deep Dive: fixed 420m line, thickening hazards, no leviathan. */
   endless?: boolean;
 }
@@ -424,4 +469,6 @@ export interface HudSnapshot {
   // Living Ocean
   moonPhase: MoonPhaseId;
   festivalId: FestivalId;
+  // Harbor Orders (Drop 4)
+  claimableOrders: number;
 }

@@ -7,6 +7,14 @@ import { CRAFT_MAP } from './data/crafting';
 import { LEVIATHAN_MAP } from './data/leviathans';
 import { getEquippedTitleName, isTitleUnlocked } from './data/achievements';
 import {
+  ORDER_REROLL_COST,
+  claimOrder,
+  countClaimableOrders,
+  ensureOrders,
+  rerollOrder,
+  updateOrdersFromDive
+} from './data/orders';
+import {
   DECOR_MAP,
   FORAGE_COOLDOWN_SECONDS,
   HUNGRY_THRESHOLD,
@@ -214,6 +222,8 @@ export class TideglassGame {
       onSelectLure: (id) => this.selectLure(id),
       onEquipBobber: (id) => this.equipBobber(id),
       onClaimDaily: () => this.claimDaily(),
+      onClaimOrder: (orderId) => this.claimOrder(orderId),
+      onRerollOrder: (orderId) => this.rerollOrder(orderId),
       onEnterDerby: () => this.enterDerby(),
       onClaimDerby: () => this.claimDerby(),
       onEquipTitle: (id) => this.equipTitle(id),
@@ -418,7 +428,7 @@ export class TideglassGame {
     const res = grantPlayerXp(this.save, amount);
     if (res.leveledUpTo) {
       audio.playLevelUp();
-      this.ui.showToast(`Level up! Lv ${res.leveledUpTo}`);
+      this.queueToast(`Level up! Lv ${res.leveledUpTo}`);
     }
   }
 
@@ -639,6 +649,12 @@ export class TideglassGame {
 
     if (updateDailyProgress(this.save, result)) messages.push('Dock Daily complete! Claim it in the Angler tab.');
 
+    this.save.stats.poolsTriggered += result.poolsTriggered ?? 0;
+    const completedOrders = updateOrdersFromDive(this.save, result);
+    for (const o of completedOrders) {
+      messages.push(`Harbor Order ready: ${o.title}!`);
+    }
+
     const derby = applyDerbyDive(this.save, result);
     if (derby) {
       if (derby.finished) {
@@ -678,6 +694,7 @@ export class TideglassGame {
 
     this.save.pearls -= zone.unlockCost;
     this.save.unlockedZones.push(zoneId);
+    ensureOrders(this.save);
     audio.playPurchase();
     this.ui.showToast(`Unlocked ${zone.name}!`);
     this.dirtySave = true;
@@ -944,6 +961,31 @@ export class TideglassGame {
     this.syncUI();
   }
 
+  private claimOrder(orderId: string): void {
+    const res = claimOrder(this.save, orderId);
+    if (!res) return;
+    this.grantXp(res.xp);
+    audio.playPurchase();
+    this.queueToast(`Order complete! +${res.pearls} pearls · +${res.xp} XP`);
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private rerollOrder(orderId: string): void {
+    const next = rerollOrder(this.save, orderId);
+    if (!next) {
+      audio.playEmpty();
+      this.ui.showToast(`Need ${ORDER_REROLL_COST} pearls to reroll`);
+      return;
+    }
+    audio.playTap();
+    this.ui.showToast('New Harbor Order posted!');
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
   private enterDerby(): void {
     this.refreshTimedStates();
     if (!enterDerbyState(this.save)) {
@@ -1009,7 +1051,8 @@ export class TideglassGame {
     const name = purchaseDye(this.save, id, this.selectedFish);
     if (!name) return;
     audio.playPurchase();
-    this.ui.showToast(`${name} unlocked!`);
+    this.queueToast(`${name} unlocked!`);
+    this.checkAchievements();
     this.dirtySave = true;
     this.aquarium.syncFish(this.save);
     this.syncUI();
@@ -1019,7 +1062,8 @@ export class TideglassGame {
     const name = purchaseAccessory(this.save, id, this.selectedFish);
     if (!name) return;
     audio.playPurchase();
-    this.ui.showToast(`${name} unlocked!`);
+    this.queueToast(`${name} unlocked!`);
+    this.checkAchievements();
     this.dirtySave = true;
     this.aquarium.syncFish(this.save);
     this.syncUI();
@@ -1134,6 +1178,10 @@ export class TideglassGame {
       this.save.derby = createDerbyState(getWeekKey(), this.save.derby.bestScore);
       return 'Daily complete, derby reset';
     });
+    add('Complete Orders', () => {
+      for (const o of this.save.orders) o.progress = o.target;
+      return 'Orders ready to claim';
+    });
     document.body.appendChild(panel);
   }
 
@@ -1199,7 +1247,8 @@ export class TideglassGame {
       bossRounds: diveStats.bossRounds,
       bossTelegraphSec: diveStats.bossTelegraphSec,
       moonPhase: getMoonPhase().id,
-      festivalId: getWeekFestival().id
+      festivalId: getWeekFestival().id,
+      claimableOrders: countClaimableOrders(this.save)
     };
   }
 
