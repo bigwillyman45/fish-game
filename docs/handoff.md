@@ -94,6 +94,31 @@ brought in line with the UI/renderers. On top of that:
   Night Owl excludes Endless dives, expired unclaimed derby rewards auto-claim
   during rollover and on load.
 
+## Network / security hardening (2026-12-19)
+
+- Vite dev + preview were bound to all interfaces (`server.host: true`), exposing
+  ports 5173/4173 on the LAN (`http://192.168.1.178:5173`). `vite.config.ts` now
+  binds both to `127.0.0.1`; both servers were restarted and verified loopback-only
+  (LAN IP connection blocked). If LAN/phone testing is ever needed, pass `--host`
+  explicitly and only on a trusted network.
+- Removed the Google Fonts `<link>` / `preconnect` tags from `index.html`: the
+  game now makes zero third-party requests and falls back to the existing system
+  font stack (`ui-rounded`, `system-ui`, ...). Fully offline.
+- Added a Content-Security-Policy meta tag in `index.html`: `default-src 'self';
+  script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;
+  connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; base-uri 'self';
+  form-action 'none'`. `ws:` is only for Vite HMR in dev. Photo-mode blob download
+  and the service worker still work under it (verified headless in dev + preview).
+- `npm.cmd audit`: 0 vulnerabilities (vite 6.4.6, vitest 5.1.2, typescript,
+  esbuild, rollup). Game code has no fetch/XHR/WebSocket to third parties; the
+  service worker only caches same-origin GETs; `escapeHtml` escapes `& < > " '`
+  and all nickname output is escaped; no secrets/API keys in the source.
+- `dist/` was rebuilt from the last committed source with these changes. Note:
+  at ~06:20-06:30 on 2026-12-19 another session was editing this working tree
+  concurrently (uncommitted `src/data/orders.ts`, `docs/roadmap.md` and edits to
+  several `src/` files, e.g. `HudSnapshot.claimableOrders`); those changes are
+  not part of this commit. Run `npm.cmd run build` again after that work lands.
+
 ## Branches / worktrees
 
 The agent branches `agent/angler-core`, `agent/angler-ui`, `agent/drop0-care`,
