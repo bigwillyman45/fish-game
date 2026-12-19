@@ -901,7 +901,32 @@ body {
 .skill-bar { margin-top: 3px; }
 .bond-bar span { background: var(--accent-gold); }
 .bond-badge { color: var(--accent-gold); font-size: 11px; margin: 4px 0; }
-.fish-popover { max-width: min(215px, 55%); overflow-wrap: anywhere; }
+.fish-popover {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: min(290px, calc(100% - 24px));
+  max-width: none;
+  padding: 8px 10px 10px;
+  overflow-wrap: anywhere;
+}
+.fish-popover .nick-row { gap: 6px; }
+.fish-popover .nick-input { padding: 5px 10px; }
+.fish-popover .nick-row .btn, .popover-actions .btn { font-size: 12px; padding: 7px 10px; }
+.fish-popover .bond-badge { margin: 0; }
+.fish-popover .bond-bar { margin-top: -3px; }
+.fish-popover-head { display: flex; align-items: center; gap: 8px; }
+.fish-popover-info { min-width: 0; }
+.fish-popover-thumb {
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, .08);
+  cursor: pointer;
+}
+.fish-popover-thumb img { display: block; width: 52px; height: 40px; }
+.popover-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 #ui-layer.photo-mode { align-items: center; justify-content: flex-end; }
 .photo-bar { margin-bottom: calc(18px + var(--safe-bottom)); padding: 6px; border-radius: 28px; }
 
@@ -931,8 +956,8 @@ body {
 }
 .roster-card img { width: 100%; object-fit: contain; }
 .roster-card .card-title { overflow-wrap: anywhere; flex-wrap: wrap; }
-.roster-card .btn { font-size: 12px; padding: 9px; }
-.fish-actions { display: grid; gap: 6px; }
+.roster-card .btn { font-size: 12px; padding: 7px 9px; }
+.fish-actions { display: grid; gap: 4px; }
 .nick-row { grid-column: 1 / -1; }
 .nick-input {
   flex: 1;
@@ -950,3 +975,46 @@ body {
 .nick-input::placeholder { color: var(--text-muted); }
 .nick-input:focus { outline: 2px solid var(--accent-aqua); }
 .btn.confirm-release { background: #a52043; color: white; box-shadow: 0 0 0 2px #ffadc2; }
+
+/* Dress-up (customize) sheet */
+.dress-preview {
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+  border-radius: 20px;
+  background: radial-gradient(circle at 50% 40%, rgba(85, 230, 224, .22), rgba(1, 16, 31, .35));
+  border: 1px solid rgba(196, 245, 255, .18);
+}
+.dress-preview img { width: 192px; height: 144px; object-fit: contain; }
+.swatch-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.swatch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 16px;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, .07);
+}
+.swatch.selected { border-color: var(--accent-aqua); background: rgba(85, 230, 224, .14); box-shadow: 0 0 10px rgba(85, 230, 224, .35); }
+.swatch-face {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font: 600 11px var(--font-display);
+  text-align: center;
+  cursor: pointer;
+  min-width: 0;
+}
+div.swatch-face { cursor: default; }
+.swatch-face img { width: 100%; max-width: 88px; aspect-ratio: 4 / 3; object-fit: contain; }
+.swatch-name { overflow-wrap: anywhere; line-height: 1.15; }
+.swatch.locked .swatch-face img { opacity: .8; }
+.swatch-buy { font-size: 11px; padding: 6px 4px; }
+.dress-done { margin-top: 10px; width: 100%; }

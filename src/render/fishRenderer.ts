@@ -1,4 +1,7 @@
+import type { AccessoryId, DyeId } from '../data/customization';
+import { getDyedSpecies } from '../data/customization';
 import type { FishSpecies } from '../types';
+import { drawAccessory } from './accessories';
 
 export interface DrawFishOptions {
   x: number;
@@ -12,6 +15,7 @@ export interface DrawFishOptions {
   glowBoost?: number; // 0..1 extra aura intensity
   shadow?: boolean;
   silhouetteOnly?: boolean;
+  accessoryId?: string;
 }
 
 const thumbCache = new Map<string, string>();
@@ -35,7 +39,8 @@ export function drawFish(
     calmProgress = 0,
     glowBoost = 0,
     shadow = false,
-    silhouetteOnly = false
+    silhouetteOnly = false,
+    accessoryId
   } = opts;
 
   const r = species.baseSize * scale;
@@ -131,6 +136,8 @@ export function drawFish(
     ctx.fill();
     ctx.restore();
   }
+
+  drawAccessory(ctx, species, r, accessoryId);
 
   ctx.restore();
 
@@ -890,8 +897,14 @@ function drawSeaDragon(
 /**
  * Generates and caches a crisp data-URL portrait for UI cards & field guide.
  */
-export function getFishThumbnail(species: FishSpecies, unlocked = true): string {
-  const key = `${species.id}_${unlocked ? 'u' : 'l'}`;
+export function getFishThumbnail(
+  species: FishSpecies,
+  unlocked = true,
+  custom?: { dyeId?: DyeId; accessoryId?: AccessoryId }
+): string {
+  const dyeId = unlocked ? custom?.dyeId : undefined;
+  const accessoryId = unlocked ? custom?.accessoryId : undefined;
+  const key = `${species.id}_${unlocked ? 'u' : 'l'}_${dyeId ?? 'natural'}_${accessoryId ?? 'none'}`;
   const cached = thumbCache.get(key);
   if (cached) return cached;
 
@@ -901,13 +914,14 @@ export function getFishThumbnail(species: FishSpecies, unlocked = true): string 
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const scale = species.shape === 'betta' || species.shape === 'dragon' ? 1.0 : 1.18;
-    drawFish(ctx, species, {
+    drawFish(ctx, getDyedSpecies(species, dyeId), {
       x: species.shape === 'betta' || species.shape === 'dragon' ? 72 : 66,
       y: 48,
       scale,
       facing: 1,
       phase: 0.4,
-      silhouetteOnly: !unlocked
+      silhouetteOnly: !unlocked,
+      accessoryId
     });
   }
   const url = canvas.toDataURL('image/png');
