@@ -355,7 +355,7 @@ export class GameUI {
     }
     this.lastArgs = [save, hud, activeSheet, shopTab, selectedFish, lastResult];
 
-    const stateKey = JSON.stringify({
+    const baseKey = JSON.stringify({
       m: hud.mode,
       p: hud.pearls,
       lv: hud.level,
@@ -370,7 +370,6 @@ export class GameUI {
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
       mu: hud.muted,
-      pp: activeSheet || this.confirmReleaseUid || this.isEditingText() ? undefined : hud.pendingPearls,
       photo: this.photoMode,
       daily: save.daily,
       derby: save.derby,
@@ -420,10 +419,17 @@ export class GameUI {
         : '',
     });
 
+    // Pending pearls only matter for rebuilds when the tank is idle (showing the Collect pill).
+    const stateKey = baseKey + '|pp:' + (activeSheet || this.isEditingText() ? '' : hud.pendingPearls);
+
     // Timer-only updates preserve confirmation. A changed roster or action cancels it.
-    if (stateKey !== this.lastStateKey) this.confirmReleaseUid = null;
-    this.lastStateKey = stateKey;
-    const key = stateKey + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
+    // Compare the base state (without pending pearls) so a pending sale confirmation is
+    // never cancelled by the very act of setting it or by pearl ticks.
+    if (baseKey !== this.lastStateKey) this.confirmReleaseUid = null;
+    this.lastStateKey = baseKey;
+    // While a sale confirmation is pending, pending-pearl ticks must not rebuild the HUD.
+    const key =
+      (this.confirmReleaseUid ? baseKey + '|confirm' : stateKey) + ':' + this.confirmReset + ':' + (this.confirmReleaseUid ?? '');
     if (key === this.lastHudKey) {
       if (activeSheet === 'roster' && save.breeding) this.updateEggTimer(this.root, save.breeding);
       if (hud.mode === 'aquarium') {
@@ -1225,8 +1231,8 @@ export class GameUI {
     const fest = FESTIVAL_MAP[getWeekFestival().id];
     const festCaught = save.festivalCatches[fest.speciesId] ?? 0;
     this.entry(body, `Tonight · ${moon.icon} ${moon.name} · ${fest.icon} ${fest.name}`, `
-      ${moon.icon} ${escapeHtml(describeMoon(moon))}<br>
-      ${fest.icon} ${escapeHtml(fest.boon)}<br>
+      ${moon.icon} <strong>Moon:</strong> ${escapeHtml(describeMoon(moon))}<br>
+      ${fest.icon} <strong>Festival:</strong> ${escapeHtml(fest.boon)}<br>
       <div class="rank-note">Festival catch: ${escapeHtml(FESTIVAL_SPECIES_MAP[fest.speciesId].name)} ×${festCaught} · all festival fish ×${Object.values(save.festivalCatches).reduce((a, b) => a + b, 0)}</div>`);
 
     const daily = save.daily;

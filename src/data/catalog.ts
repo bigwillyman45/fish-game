@@ -155,7 +155,7 @@ export const GEAR_TIER_META: Record<GearTier, { label: string; color: string; bg
 
 /**
  * Gut-wrenching Level 1 -> heroic Level 60 line depth curve!
- * Start at a pathetic 14m frayed twine â€” can barely scratch the Shallow Reef!
+ * Start at a pathetic 14m frayed twine — can barely scratch the Shallow Reef!
  */
 export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280, 360, 450];
 
@@ -205,8 +205,8 @@ export const ZONES: ZoneDef[] = [
   {
     id: 'shallow',
     name: 'Shallow Reef',
-    subtitle: 'Sunlit shoals â€” jellies patrol below 8m',
-    depthLabel: '0m â€“ 48m',
+    subtitle: 'Sunlit shoals — jellies patrol below 8m',
+    depthLabel: '0m – 48m',
     minLineDepth: 0,
     requiredSkill: 1,
     startDepthMeters: 0,
@@ -228,7 +228,7 @@ export const ZONES: ZoneDef[] = [
     id: 'kelp',
     name: 'Kelp Forest',
     subtitle: 'Spiky urchins & darting gliders',
-    depthLabel: '0m â€“ 95m',
+    depthLabel: '0m – 95m',
     minLineDepth: 32,
     requiredSkill: 75,
     startDepthMeters: 0,
@@ -250,7 +250,7 @@ export const ZONES: ZoneDef[] = [
     id: 'shipwreck',
     name: 'Sunken Ship',
     subtitle: 'Barracudas guard rare brass treasures',
-    depthLabel: '0m â€“ 160m',
+    depthLabel: '0m – 160m',
     minLineDepth: 64,
     requiredSkill: 150,
     startDepthMeters: 0,
@@ -271,8 +271,8 @@ export const ZONES: ZoneDef[] = [
   {
     id: 'trench',
     name: 'Deep Trench',
-    subtitle: 'Mythic abyss â€” only Lv 32+ masters survive',
-    depthLabel: '0m â€“ 280m',
+    subtitle: 'Mythic abyss — only Lv 32+ masters survive',
+    depthLabel: '0m – 280m',
     minLineDepth: 118,
     requiredSkill: 225,
     startDepthMeters: 0,
@@ -930,7 +930,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '3 Bait Worms',
     description: 'Each cast uses 1 worm. Keep casting to climb the depths.',
     cost: 12,
-    icon: 'ðŸª±',
+    icon: '🪱',
     baitGain: 3,
     requiredLevel: 1
   },
@@ -939,7 +939,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '8 Bait Worms',
     description: 'Value tackle tin for longer fishing sessions.',
     cost: 28,
-    icon: 'ðŸª£',
+    icon: '🪣',
     baitGain: 8,
     requiredLevel: 4
   },
@@ -948,7 +948,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '5 Fish Flakes',
     description: 'Feed hungry fish to restore full pearl output + XP.',
     cost: 8,
-    icon: 'ðŸ¥£',
+    icon: '🥣',
     foodGain: 5,
     requiredLevel: 1
   },
@@ -957,7 +957,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '15 Kelp Pellets',
     description: 'Hearty jar of pellets for a growing aquarium.',
     cost: 20,
-    icon: 'ðŸ«™',
+    icon: '🫙',
     foodGain: 15,
     requiredLevel: 5
   },
@@ -966,7 +966,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: 'Sea Salt Tonic',
     description: 'Instantly restores +3 Angler Stamina for more casts.',
     cost: 22,
-    icon: 'âš¡',
+    icon: '⚡',
     staminaGain: 3,
     requiredLevel: 2
   }
