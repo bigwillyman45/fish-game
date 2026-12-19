@@ -1,0 +1,181 @@
+import { SPECIES, ZONES, getZoneSpecies } from './catalog';
+import { JUNK_ITEMS, MAX_ANGLER_SKILL } from './fishing';
+import type { BobberId, SaveState, ZoneId } from '../types';
+
+export interface AchievementDef {
+  id: string;
+  name: string;
+  description: string;
+  rewardText: string;
+  pearls?: number;
+  unlockBobber?: BobberId;
+  /** If set, unlocking this achievement also grants an equippable title. */
+  title?: string;
+  check: (save: SaveState) => boolean;
+}
+
+const zoneComplete = (save: SaveState, zone: ZoneId): boolean => {
+  const list = getZoneSpecies(zone);
+  return list.length > 0 && list.every((s) => !!save.discoveries[s.id]);
+};
+
+const zoneAchievement = (
+  zone: ZoneId,
+  id: string,
+  name: string,
+  pearls: number
+): AchievementDef => {
+  const def = ZONES.find((z) => z.id === zone);
+  const label = def ? def.name : zone;
+  return {
+    id,
+    name,
+    description: `Discover all ${getZoneSpecies(zone).length} species of ${label}.`,
+    rewardText: `+${pearls} pearls, +5% tank pearls`,
+    pearls,
+    check: (save) => zoneComplete(save, zone)
+  };
+};
+
+export const ACHIEVEMENTS: AchievementDef[] = [
+  {
+    id: 'first_catch',
+    name: 'First Catch',
+    description: 'Land your first fish on a dive.',
+    rewardText: '+15 pearls',
+    pearls: 15,
+    check: (save) => save.stats.fishLanded >= 1
+  },
+  {
+    id: 'journeyman',
+    name: 'Journeyman Angler',
+    description: 'Train the Journeyman rank at the Dock Trainer (skill cap 150).',
+    rewardText: '+30 pearls',
+    pearls: 30,
+    check: (save) => save.skillRank >= 1
+  },
+  {
+    id: 'expert_angler',
+    name: 'Expert Angler',
+    description: 'Train the Expert rank at the Dock Trainer (skill cap 225).',
+    rewardText: '+80 pearls',
+    pearls: 80,
+    check: (save) => save.skillRank >= 2
+  },
+  {
+    id: 'artisan_angler',
+    name: 'Artisan Angler',
+    description: 'Train the Artisan rank at the Dock Trainer (skill cap 300).',
+    rewardText: '+200 pearls',
+    pearls: 200,
+    check: (save) => save.skillRank >= 3
+  },
+  {
+    id: 'old_salt',
+    name: 'Old Salt',
+    description: `Reach Angler Skill ${MAX_ANGLER_SKILL}.`,
+    rewardText: '+300 pearls · Title: Old Salt',
+    pearls: 300,
+    title: 'Old Salt',
+    check: (save) => save.anglerSkill >= MAX_ANGLER_SKILL
+  },
+  zoneAchievement('shallow', 'zone_shallow', 'Shallow Reef Scholar', 40),
+  zoneAchievement('kelp', 'zone_kelp', 'Kelp Forest Scholar', 80),
+  zoneAchievement('shipwreck', 'zone_shipwreck', 'Sunken Ship Scholar', 160),
+  zoneAchievement('trench', 'zone_trench', 'Deep Trench Scholar', 320),
+  {
+    id: 'mythic_hunter',
+    name: 'Mythic Hunter',
+    description: 'Land a Mythic fish.',
+    rewardText: 'Unlocks Ironwood Bobber',
+    unlockBobber: 'shield',
+    check: (save) => save.stats.mythicsLanded >= 1
+  },
+  {
+    id: 'pearl_diver',
+    name: 'Pearl Diver',
+    description: 'Collect 250 pearls on dives.',
+    rewardText: 'Unlocks Pearl Magnet Bobber',
+    unlockBobber: 'pearl',
+    check: (save) => save.stats.divePearls >= 250
+  },
+  {
+    id: 'junk_hoarder',
+    name: 'Junk Hoarder',
+    description: `Hook all ${JUNK_ITEMS.length} kinds of junk.`,
+    rewardText: 'Unlocks Salvager Bobber · Title: Beachcomber',
+    unlockBobber: 'salvager',
+    title: 'Beachcomber',
+    check: (save) => JUNK_ITEMS.every((j) => (save.junkCaught[j.id] ?? 0) > 0)
+  },
+  {
+    id: 'named_rare_hunter',
+    name: 'Legend of the Deep',
+    description: 'Land any named rare.',
+    rewardText: 'Unlocks Lantern Bobber · Title: Legend of the Deep',
+    unlockBobber: 'lantern',
+    title: 'Legend of the Deep',
+    check: (save) => Object.keys(save.namedRares).length > 0
+  },
+  {
+    id: 'one_that_got_away',
+    name: 'The One That Got Away',
+    description: 'Snap your line while a Mythic fish is on the hook.',
+    rewardText: '+30 pearls · Title: The One That Got Away',
+    pearls: 30,
+    title: 'The One That Got Away',
+    check: (save) => save.stats.snapsWithMythic >= 1
+  },
+  {
+    id: 'derby_champion',
+    name: 'Derby Champion',
+    description: 'Score Gold in a weekly Pearl Derby.',
+    rewardText: 'Unlocks Champion Bobber · Title: Derby Champion',
+    unlockBobber: 'champion',
+    title: 'Derby Champion',
+    check: (save) => save.derby.rewardTier >= 3
+  },
+  {
+    id: 'master_angler',
+    name: 'Master Angler',
+    description: `Discover all ${SPECIES.length} species in the Field Guide.`,
+    rewardText: '+500 pearls · Title: Master Angler',
+    pearls: 500,
+    title: 'Master Angler',
+    check: (save) => SPECIES.every((s) => !!save.discoveries[s.id])
+  }
+];
+
+export const ACHIEVEMENT_MAP: Record<string, AchievementDef> = Object.fromEntries(
+  ACHIEVEMENTS.map((a) => [a.id, a])
+);
+
+export interface TitleDef {
+  id: string;
+  title: string;
+  achievementName: string;
+}
+
+export const TITLES: TitleDef[] = ACHIEVEMENTS.filter((a) => !!a.title).map((a) => ({
+  id: a.id,
+  title: a.title as string,
+  achievementName: a.name
+}));
+
+export const TITLE_MAP: Record<string, TitleDef> = Object.fromEntries(TITLES.map((t) => [t.id, t]));
+
+/** Display name for an equipped title id, or null if none/invalid. */
+export function getEquippedTitleName(equippedTitle: string | null | undefined): string | null {
+  if (!equippedTitle) return null;
+  return TITLE_MAP[equippedTitle]?.title ?? null;
+}
+
+/** True if the equipped title is actually earned (unlocked achievement that grants it). */
+export function isTitleUnlocked(save: Pick<SaveState, 'achievements'>, titleId: string): boolean {
+  return !!TITLE_MAP[titleId] && !!save.achievements[titleId];
+}
+
+export function getZoneBonusPct(discoveries: SaveState['discoveries'], zone: ZoneId): number {
+  const list = getZoneSpecies(zone);
+  return list.length > 0 && list.every((s) => !!discoveries[s.id]) ? 5 : 0;
+}

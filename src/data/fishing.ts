@@ -1,0 +1,641 @@
+import type {
+  BobberId,
+  DailyQuestId,
+  DailyState,
+  DerbyState,
+  DiveModifiers,
+  DiveResult,
+  FishSpecies,
+  LureId,
+  Rarity,
+  SaveState,
+  ZoneId
+} from '../types';
+
+// ===========================================================================
+// Angler Skill ladder (WoW-style profession: 1-300, trainable caps)
+// ===========================================================================
+
+export interface SkillRankDef {
+  rank: number;
+  name: string;
+  cap: number;
+  cost: number;
+  requiredLevel: number;
+}
+
+export const SKILL_RANKS: SkillRankDef[] = [
+  { rank: 0, name: 'Apprentice', cap: 75, cost: 0, requiredLevel: 1 },
+  { rank: 1, name: 'Journeyman', cap: 150, cost: 120, requiredLevel: 8 },
+  { rank: 2, name: 'Expert', cap: 225, cost: 350, requiredLevel: 18 },
+  { rank: 3, name: 'Artisan', cap: 300, cost: 900, requiredLevel: 32 }
+];
+
+export const MAX_ANGLER_SKILL = 300;
+
+/** Minimum base Angler Skill required to cast in each zone. */
+export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
+  shallow: 1,
+  kelp: 75,
+  shipwreck: 150,
+  trench: 225
+};
+
+export const ROD_SKILL_BONUS: Record<string, number> = {
+  scrap: 0,
+  uncommon: 5,
+  rare: 10,
+  epic: 15,
+  legendary: 20
+};
+
+export function clampSkill(skill: number): number {
+  return Math.max(1, Math.min(MAX_ANGLER_SKILL, Math.round(Number.isFinite(skill) ? skill : 1)));
+}
+
+export function getSkillRankDef(rank: number): SkillRankDef {
+  return SKILL_RANKS[Math.max(0, Math.min(SKILL_RANKS.length - 1, Math.floor(rank || 0)))];
+}
+
+export function getSkillCap(rank: number): number {
+  return getSkillRankDef(rank).cap;
+}
+
+export function getNextSkillRank(rank: number): SkillRankDef | null {
+  return SKILL_RANKS[rank + 1] ?? null;
+}
+
+/** Lowest rank whose cap covers the given skill (used for save migration). */
+export function getRankForSkill(skill: number): number {
+  const s = clampSkill(skill);
+  for (const r of SKILL_RANKS) {
+    if (s <= r.cap) return r.rank;
+  }
+  return SKILL_RANKS.length - 1;
+}
+
+/** Permanent rod skill bonus derived from character level (mirrors getRodRank tiers). */
+export function getRodSkillBonus(level: number): number {
+  if (level >= 45) return ROD_SKILL_BONUS.legendary;
+  if (level >= 30) return ROD_SKILL_BONUS.epic;
+  if (level >= 15) return ROD_SKILL_BONUS.rare;
+  if (level >= 6) return ROD_SKILL_BONUS.uncommon;
+  return ROD_SKILL_BONUS.scrap;
+}
+
+export function getSkillGainForCatch(rarity: Rarity): number {
+  if (rarity === 'mythic') return 3;
+  if (rarity === 'rare') return 2;
+  return 1;
+}
+
+/** Effective skill above the zone floor: every 25 points = 1 mastery level (max 5). */
+export function getZoneMastery(effectiveSkill: number, zoneRequiredSkill: number): number {
+  return Math.min(5, Math.floor(Math.max(0, effectiveSkill - zoneRequiredSkill) / 25));
+}
+
+/**
+ * Shift rarity weights for mastery / luck. Each level makes commons a little
+ * less likely and lifts uncommon, rare and mythic weights.
+ */
+export function applyLuckShift(weights: Record<Rarity, number>, shiftLevels: number): Record<Rarity, number> {
+  const out: Record<Rarity, number> = { ...weights };
+  const levels = Math.max(0, Math.floor(shiftLevels));
+  for (let i = 0; i < levels; i++) {
+    out.common = Math.max(8, out.common - 4);
+    out.uncommon += 1.5;
+    out.rare += 1.6;
+    out.mythic += 0.5;
+  }
+  return out;
+}
+
+// ===========================================================================
+// Lures (consumable, one active per cast)
+// ===========================================================================
+
+export interface LureDef {
+  id: LureId;
+  name: string;
+  icon: string;
+  description: string;
+  cost: number;
+  requiredRank: number;
+  skillBonus: number;
+  luckLevels: number;
+  depthBonusM: number;
+  pearlMult: number;
+}
+
+export const LURE_LIST: LureDef[] = [
+  {
+    id: 'glimmer',
+    name: 'Glimmer Lure',
+    icon: '✨',
+    description: '+15 effective skill for one cast.',
+    cost: 18,
+    requiredRank: 1,
+    skillBonus: 15,
+    luckLevels: 0,
+    depthBonusM: 0,
+    pearlMult: 1
+  },
+  {
+    id: 'siren',
+    name: "Siren's Charm",
+    icon: '🧜',
+    description: 'Rarity odds improve by 2 luck levels for one cast.',
+    cost: 30,
+    requiredRank: 1,
+    skillBonus: 0,
+    luckLevels: 2,
+    depthBonusM: 0,
+    pearlMult: 1
+  },
+  {
+    id: 'deep',
+    name: 'Deep Diver Lure',
+    icon: '🪝',
+    description: 'Pay out 8m of extra line for one cast.',
+    cost: 24,
+    requiredRank: 2,
+    skillBonus: 0,
+    luckLevels: 0,
+    depthBonusM: 8,
+    pearlMult: 1
+  },
+  {
+    id: 'pearl',
+    name: 'Pearl Magnet Lure',
+    icon: '🫧',
+    description: '+25% pearls collected during one dive.',
+    cost: 26,
+    requiredRank: 2,
+    skillBonus: 0,
+    luckLevels: 0,
+    depthBonusM: 0,
+    pearlMult: 1.25
+  }
+];
+
+export const LURE_MAP: Record<LureId, LureDef> = Object.fromEntries(
+  LURE_LIST.map((l) => [l.id, l])
+) as Record<LureId, LureDef>;
+
+export function emptyLureInventory(): Record<LureId, number> {
+  return { glimmer: 0, siren: 0, deep: 0, pearl: 0 };
+}
+
+// ===========================================================================
+// Bobbers (permanent unlocks, one equipped)
+// ===========================================================================
+
+export interface BobberDef {
+  id: BobberId;
+  name: string;
+  icon: string;
+  description: string;
+  source: string;
+  pearlRadiusMult: number;
+  hazardRadiusMult: number;
+  shieldBonus: number;
+  junkPearlMult: number;
+  divePearlMult: number;
+}
+
+const bobber = (
+  id: BobberId,
+  name: string,
+  icon: string,
+  description: string,
+  source: string,
+  overrides: Partial<Omit<BobberDef, 'id' | 'name' | 'icon' | 'description' | 'source'>> = {}
+): BobberDef => ({
+  id,
+  name,
+  icon,
+  description,
+  source,
+  pearlRadiusMult: 1,
+  hazardRadiusMult: 1,
+  shieldBonus: 0,
+  junkPearlMult: 1,
+  divePearlMult: 1,
+  ...overrides
+});
+
+export const BOBBER_LIST: BobberDef[] = [
+  bobber('plain', 'Cork Bobber', '⚪', 'A trusty cork. No special effect.', 'Starter tackle'),
+  bobber(
+    'pearl',
+    'Pearl Magnet Bobber',
+    '🔮',
+    'Dive pearl pickup radius is 70% larger.',
+    'Achievement: Pearl Diver',
+    { pearlRadiusMult: 1.7 }
+  ),
+  bobber(
+    'lantern',
+    'Lantern Bobber',
+    '🏮',
+    'Hazards are easier to read: their hit radius is 20% smaller.',
+    'Achievement: Legend of the Deep',
+    { hazardRadiusMult: 0.8 }
+  ),
+  bobber(
+    'shield',
+    'Ironwood Bobber',
+    '🛡️',
+    'Start every dive with +1 shield charge.',
+    'Achievement: Mythic Hunter',
+    { shieldBonus: 1 }
+  ),
+  bobber(
+    'salvager',
+    'Salvager Bobber',
+    '🧲',
+    'Junk you hook is worth double pearls.',
+    'Achievement: Junk Hoarder',
+    { junkPearlMult: 2 }
+  ),
+  bobber(
+    'champion',
+    'Champion Bobber',
+    '🏆',
+    '+10% pearls collected during dives.',
+    'Achievement: Derby Champion',
+    { divePearlMult: 1.1 }
+  )
+];
+
+export const BOBBER_MAP: Record<BobberId, BobberDef> = Object.fromEntries(
+  BOBBER_LIST.map((b) => [b.id, b])
+) as Record<BobberId, BobberDef>;
+
+export function getEquippedBobberDef(save: Pick<SaveState, 'equippedBobber' | 'ownedBobbers'>): BobberDef {
+  const id = save.equippedBobber;
+  if (id && id !== 'plain' && Array.isArray(save.ownedBobbers) && save.ownedBobbers.includes(id) && BOBBER_MAP[id]) {
+    return BOBBER_MAP[id];
+  }
+  return BOBBER_MAP.plain;
+}
+
+export function getEquippedLureDef(save: Pick<SaveState, 'selectedLure' | 'lures'>): LureDef | null {
+  const id = save.selectedLure;
+  if (!id) return null;
+  const count = save.lures ? save.lures[id] ?? 0 : 0;
+  if (count <= 0) return null;
+  return LURE_MAP[id] ?? null;
+}
+
+/** Base effective skill = trained skill + the rod bonus from character level. */
+export function getBaseEffectiveSkill(save: Pick<SaveState, 'anglerSkill' | 'level'>): number {
+  return clampSkill(save.anglerSkill) + getRodSkillBonus(save.level);
+}
+
+/** One-cast modifiers from skill, selected lure and equipped bobber. */
+export function buildDiveModifiers(save: SaveState): DiveModifiers {
+  const lure = getEquippedLureDef(save);
+  const bob = getEquippedBobberDef(save);
+  return {
+    effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0),
+    luckLevels: lure?.luckLevels ?? 0,
+    depthBonusMeters: lure?.depthBonusM ?? 0,
+    pearlMult: (lure?.pearlMult ?? 1) * bob.divePearlMult,
+    pearlRadiusMult: bob.pearlRadiusMult,
+    hazardRadiusMult: bob.hazardRadiusMult,
+    shieldBonus: bob.shieldBonus,
+    junkPearlMult: bob.junkPearlMult
+  };
+}
+
+export const DEFAULT_DIVE_MODIFIERS: DiveModifiers = {
+  effectiveSkill: 1,
+  luckLevels: 0,
+  depthBonusMeters: 0,
+  pearlMult: 1,
+  pearlRadiusMult: 1,
+  hazardRadiusMult: 1,
+  shieldBonus: 0,
+  junkPearlMult: 1
+};
+
+// ===========================================================================
+// Junk table
+// ===========================================================================
+
+export interface JunkDef {
+  id: string;
+  name: string;
+  icon: string;
+  pearlValue: number;
+  flavor: string;
+}
+
+export const JUNK_ITEMS: JunkDef[] = [
+  { id: 'rusty_boot', name: 'Rusty Boot', icon: '🥾', pearlValue: 2, flavor: 'Someone lost more than their footing.' },
+  { id: 'kelp_knot', name: 'Kelp Knot', icon: '🌿', pearlValue: 2, flavor: 'A stubborn tangle of ribbon kelp.' },
+  { id: 'dented_tin', name: 'Dented Tin Can', icon: '🥫', pearlValue: 3, flavor: 'Still smells faintly of anchovies.' },
+  { id: 'sea_glass', name: 'Sea Glass', icon: '🔹', pearlValue: 4, flavor: 'Polished soft by decades of tide.' },
+  { id: 'soggy_crate', name: 'Soggy Crate', icon: '📦', pearlValue: 6, flavor: 'Mostly waterlogged rope... and a few loose pearls.' },
+  {
+    id: 'message_bottle',
+    name: 'Message in a Bottle',
+    icon: '📜',
+    pearlValue: 12,
+    flavor: '“The fish are biting at dawn. Bring extra worms. — A friend from the surface”'
+  }
+];
+
+export const JUNK_MAP: Record<string, JunkDef> = Object.fromEntries(JUNK_ITEMS.map((j) => [j.id, j]));
+
+export function getJunkChance(masteryLevels: number): number {
+  const m = Math.max(0, Math.min(5, Math.floor(masteryLevels || 0)));
+  return Math.max(0.02, 0.08 - 0.01 * m);
+}
+
+export function rollJunk(random: () => number = Math.random): JunkDef {
+  const idx = Math.min(JUNK_ITEMS.length - 1, Math.max(0, Math.floor(random() * JUNK_ITEMS.length)));
+  return JUNK_ITEMS[idx];
+}
+
+// ===========================================================================
+// Named rares (ultra-rare catches, one per zone)
+// ===========================================================================
+
+export const RARE_SPECIES: FishSpecies[] = [
+  {
+    id: 'old_barnaby',
+    name: 'Old Barnaby',
+    zone: 'shallow',
+    rarity: 'mythic',
+    shape: 'round',
+    pattern: 'stripes',
+    bodyColor: '#ff7a3d',
+    bellyColor: '#ffe3b8',
+    finColor: '#fff1e0',
+    patternColor: '#ffffff',
+    eyeColor: '#1b1b2b',
+    glowColor: '#ffd27a',
+    baseSize: 46,
+    speed: 0.95,
+    depthPref: [0.2, 0.8],
+    diveDepthMin: 0.1,
+    pearlRate: 34,
+    sellValue: 600,
+    xpValue: 700,
+    fleeStrength: 0.72,
+    note: 'An ancient clownfish older than the reef itself. Locals swear it grants a wish.',
+    namedRare: true
+  },
+  {
+    id: 'grand_kelp_eel',
+    name: 'Grand Kelp Eel',
+    zone: 'kelp',
+    rarity: 'mythic',
+    shape: 'sleek',
+    pattern: 'scales',
+    bodyColor: '#2f8f5b',
+    bellyColor: '#c9f5a8',
+    finColor: '#6fe08f',
+    patternColor: '#0f4a2e',
+    eyeColor: '#ffe66d',
+    glowColor: '#7dffb0',
+    baseSize: 92,
+    speed: 0.8,
+    depthPref: [0.25, 0.9],
+    diveDepthMin: 0.3,
+    pearlRate: 62,
+    sellValue: 950,
+    xpValue: 1000,
+    fleeStrength: 0.8,
+    note: 'A moss-backed elder eel that coils through the kelp like a slow green river.',
+    namedRare: true
+  },
+  {
+    id: 'ghost_grouper',
+    name: "Captain's Ghost Grouper",
+    zone: 'shipwreck',
+    rarity: 'mythic',
+    shape: 'round',
+    pattern: 'spots',
+    bodyColor: '#b8c7d9',
+    bellyColor: '#f1f7ff',
+    finColor: '#8fa4bd',
+    patternColor: '#5d6f8a',
+    eyeColor: '#ffffff',
+    glowColor: '#bfe4ff',
+    baseSize: 118,
+    speed: 0.62,
+    depthPref: [0.3, 0.95],
+    diveDepthMin: 0.35,
+    pearlRate: 105,
+    sellValue: 1500,
+    xpValue: 1350,
+    fleeStrength: 0.7,
+    note: "The ghost of the ship's last captain, still guarding his brass-bound chest.",
+    namedRare: true
+  },
+  {
+    id: 'lantern_king',
+    name: 'The Lantern King',
+    zone: 'trench',
+    rarity: 'mythic',
+    shape: 'lantern',
+    pattern: 'biolum',
+    bodyColor: '#27306b',
+    bellyColor: '#5a6bd8',
+    finColor: '#7a5cff',
+    patternColor: '#8ff7ff',
+    eyeColor: '#ffe86b',
+    glowColor: '#9ff5ff',
+    baseSize: 74,
+    speed: 0.78,
+    depthPref: [0.35, 0.98],
+    diveDepthMin: 0.4,
+    pearlRate: 150,
+    sellValue: 2600,
+    xpValue: 2200,
+    fleeStrength: 0.86,
+    note: 'A crown of lights on a mythic anglerfish. Sightings are once-in-a-lifetime.',
+    namedRare: true
+  }
+];
+
+export const RARE_MAP: Record<string, FishSpecies> = Object.fromEntries(RARE_SPECIES.map((s) => [s.id, s]));
+
+export const RARE_BY_ZONE: Record<ZoneId, FishSpecies> = Object.fromEntries(
+  RARE_SPECIES.map((s) => [s.zone, s])
+) as Record<ZoneId, FishSpecies>;
+
+export function isNamedRareId(speciesId: string): boolean {
+  return !!RARE_MAP[speciesId];
+}
+
+/** Chance that a hooked fish turns out to be the zone's named rare. */
+export function getNamedRareChance(masteryLevels: number): number {
+  const m = Math.max(0, Math.min(5, Math.floor(masteryLevels || 0)));
+  return Math.min(0.03, 0.01 + 0.004 * m);
+}
+
+// ===========================================================================
+// Dock Daily
+// ===========================================================================
+
+export interface DailyQuestDef {
+  id: DailyQuestId;
+  title: string;
+  description: string;
+  target: number;
+  rewardText: string;
+  pearls: number;
+  bait?: number;
+  food?: number;
+  lure?: LureId;
+  lureCount?: number;
+}
+
+export const DAILY_QUEST_LIST: DailyQuestDef[] = [
+  {
+    id: 'land_fish_3',
+    title: 'Morning Haul',
+    description: 'Land 3 fish on dives.',
+    target: 3,
+    rewardText: '+25 pearls, +2 bait',
+    pearls: 25,
+    bait: 2
+  },
+  {
+    id: 'land_rare_1',
+    title: 'A Rare Find',
+    description: 'Land a Rare or better fish.',
+    target: 1,
+    rewardText: '+40 pearls, +1 Glimmer Lure',
+    pearls: 40,
+    lure: 'glimmer',
+    lureCount: 1
+  },
+  {
+    id: 'collect_pearls_25',
+    title: 'Pearl Run',
+    description: 'Collect 25 pearls on dives.',
+    target: 25,
+    rewardText: '+30 pearls, +2 fish food',
+    pearls: 30,
+    food: 2
+  },
+  {
+    id: 'land_fish_6',
+    title: 'Busy Tide',
+    description: 'Land 6 fish on dives.',
+    target: 6,
+    rewardText: "+45 pearls, +1 Siren's Charm",
+    pearls: 45,
+    lure: 'siren',
+    lureCount: 1
+  }
+];
+
+export const DAILY_QUEST_MAP: Record<DailyQuestId, DailyQuestDef> = Object.fromEntries(
+  DAILY_QUEST_LIST.map((q) => [q.id, q])
+) as Record<DailyQuestId, DailyQuestDef>;
+
+export function formatDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDateKey(d: Date = new Date()): string {
+  return formatDateKey(d);
+}
+
+export function hashString(s: string): number {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) {
+    h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export function pickDailyQuestId(dateKey: string): DailyQuestId {
+  const ids = DAILY_QUEST_LIST.map((q) => q.id);
+  return ids[hashString(dateKey) % ids.length];
+}
+
+export function createDailyState(dateKey: string = getDateKey()): DailyState {
+  return { dateKey, questId: pickDailyQuestId(dateKey), progress: 0, claimed: false };
+}
+
+export function getDailyQuest(daily: DailyState): DailyQuestDef {
+  return DAILY_QUEST_MAP[daily.questId] ?? DAILY_QUEST_LIST[0];
+}
+
+export function isDailyComplete(daily: DailyState): boolean {
+  return daily.progress >= getDailyQuest(daily).target;
+}
+
+// ===========================================================================
+// Weekly Pearl Derby (10 casts, score attack)
+// ===========================================================================
+
+export const DERBY_CASTS = 10;
+
+export interface DerbyTierDef {
+  tier: 1 | 2 | 3;
+  name: string;
+  threshold: number;
+  pearls: number;
+  bait?: number;
+  lure?: LureId;
+  lureCount?: number;
+  rewardText: string;
+}
+
+export const DERBY_TIERS: DerbyTierDef[] = [
+  { tier: 1, name: 'Bronze', threshold: 120, pearls: 40, bait: 2, rewardText: '40 pearls + 2 bait' },
+  { tier: 2, name: 'Silver', threshold: 260, pearls: 120, lure: 'glimmer', lureCount: 1, rewardText: '120 pearls + 1 Glimmer Lure' },
+  { tier: 3, name: 'Gold', threshold: 450, pearls: 300, rewardText: '300 pearls + Champion Bobber + title' }
+];
+
+export function getDerbyTier(score: number): number {
+  let tier = 0;
+  for (const t of DERBY_TIERS) {
+    if (score >= t.threshold) tier = t.tier;
+  }
+  return tier;
+}
+
+export function getDerbyTierDef(tier: number): DerbyTierDef | null {
+  return DERBY_TIERS.find((t) => t.tier === tier) ?? null;
+}
+
+/** Local week key = the date of that week's Monday (YYYY-MM-DD). */
+export function getWeekKey(d: Date = new Date()): string {
+  const day = d.getDay(); // 0 Sun .. 6 Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff);
+  return formatDateKey(monday);
+}
+
+export function createDerbyState(weekKey: string = getWeekKey(), bestScore = 0): DerbyState {
+  return { weekKey, active: false, castsUsed: 0, score: 0, bestScore, rewardTier: 0, rewarded: false };
+}
+
+/** Reset per-week derby progress when the week rolls over; keeps the all-time best. */
+export function ensureDerbyWeek(derby: DerbyState | undefined, weekKey: string = getWeekKey()): DerbyState {
+  const best = Math.max(0, Number.isFinite(derby?.bestScore) ? (derby as DerbyState).bestScore : 0);
+  if (!derby || derby.weekKey !== weekKey) return createDerbyState(weekKey, best);
+  return { ...createDerbyState(weekKey, best), ...derby, bestScore: Math.max(best, derby.bestScore || 0) };
+}
+
+/** Score a finished dive while the derby is active. */
+export function getDerbyDiveScore(result: DiveResult): number {
+  return (
+    Math.max(0, result.pearlsCollected) +
+    Math.max(0, result.bonusPearls) +
+    20 * result.catches.length +
+    10 * (result.junkCatches?.length ?? 0)
+  );
+}

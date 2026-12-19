@@ -6,7 +6,7 @@ import {
   getDecorPearlMultiplier,
   getPlayerLevelPearlBonus
 } from '../data/catalog';
-import type { DecorDef, FishInstance, SaveState } from '../types';
+import type { DecorDef, DecorTapResult, FishInstance, SaveState } from '../types';
 import { drawFish } from './fishRenderer';
 
 interface SwimFish {
@@ -87,6 +87,8 @@ export interface AquariumCallbacks {
   onPendingChanged: (pending: number) => void;
   onTryConsumeFood: () => boolean;
   onFishFed: (fishUid: string, xpGain: number) => void;
+  /** Called when the player taps a decorative item placed in the tank. */
+  onDecorTapped: (decorId: string) => DecorTapResult;
 }
 
 export class AquariumScene {

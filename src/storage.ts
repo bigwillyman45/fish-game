@@ -7,10 +7,11 @@ import {
   getPlayerLevelPearlBonus,
   getXpForNextLevel
 } from './data/catalog';
+import { createDailyState, createDerbyState, emptyLureInventory } from './data/fishing';
 import type { FishInstance, SaveState } from './types';
 
 const SAVE_KEY = 'tideglass_save_v3';
-const SAVE_VERSION = 3;
+const SAVE_VERSION = 4;
 
 let uidCounter = 1;
 export function createUid(prefix = 'fish'): string {
@@ -70,7 +71,26 @@ export function createDefaultSave(): SaveState {
     divesCompleted: 0,
     divesLost: 0,
     muted: false,
-    lastSavedAt: now
+    lastSavedAt: now,
+    anglerSkill: 1,
+    skillRank: 0,
+    lures: emptyLureInventory(),
+    selectedLure: null,
+    ownedBobbers: ['plain'],
+    equippedBobber: 'plain',
+    namedRares: {},
+    junkCaught: {},
+    achievements: {},
+    equippedTitle: null,
+    stats: {
+      fishLanded: 0,
+      junkLanded: 0,
+      divePearls: 0,
+      mythicsLanded: 0,
+      snapsWithMythic: 0
+    },
+    daily: createDailyState(),
+    derby: createDerbyState()
   };
 }
 

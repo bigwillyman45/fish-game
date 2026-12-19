@@ -22,9 +22,11 @@ import {
 import { getFishThumbnail } from '../render/fishRenderer';
 import type {
   ActiveSheet,
+  BobberId,
   DiveResult,
   FishInstance,
   HudSnapshot,
+  LureId,
   SaveState,
   ShopTab,
   SupplyId,
@@ -37,6 +39,16 @@ export interface UIActions {
   onFeed: () => void;
   onCollectAll: () => void;
   onForage: () => void;
+  // Angler progression / aquarium actions
+  onTrainSkill: () => void;
+  onBuyLure: (id: LureId) => void;
+  onSelectLure: (id: LureId | null) => void;
+  onEquipBobber: (id: BobberId) => void;
+  onClaimDaily: () => void;
+  onEnterDerby: () => void;
+  onClaimDerby: () => void;
+  onEquipTitle: (id: string | null) => void;
+  onRenameFish: (uid: string, nickname: string) => void;
   onOpenSheet: (sheet: ActiveSheet) => void;
   onSetShopTab: (tab: ShopTab) => void;
   onStartDive: (zoneId: ZoneId) => void;
@@ -618,7 +630,7 @@ export class GameUI {
 
     for (const z of ZONES) {
       const unlocked = save.unlockedZones.includes(z.id);
-      const levelLocked = save.level < z.requiredLevel;
+      const levelLocked = save.anglerSkill < z.requiredSkill;
       const zSpecies = getZoneSpecies(z.id);
       const foundInZone = zSpecies.filter((s) => !!save.discoveries[s.id]).length;
       const canUnlock = !levelLocked && discoveredCount >= z.requiredSpecies && save.pearls >= z.unlockCost;
@@ -631,7 +643,7 @@ export class GameUI {
         <div class="card-col">
           <div class="card-title">
             <span>${z.name}</span>
-            ${levelLocked ? `<span class="badge lock-badge">Lv ${z.requiredLevel}</span>` : ''}
+            ${levelLocked ? `<span class="badge lock-badge">Skill ${z.requiredSkill}</span>` : ''}
           </div>
           <div class="card-desc" style="color:rgba(240,253,255,0.86)">${z.subtitle}</div>
           <div class="zone-meta">
@@ -651,7 +663,7 @@ export class GameUI {
         if (levelLocked) {
           btn.className = 'btn btn-ghost';
           btn.disabled = true;
-          btn.textContent = `Lv ${z.requiredLevel} req`;
+          btn.textContent = `Skill ${z.requiredSkill} req`;
         } else if (noBait) {
           btn.className = 'btn btn-ghost';
           btn.disabled = true;
@@ -670,7 +682,7 @@ export class GameUI {
         const btn = document.createElement('button');
         btn.className = 'btn btn-ghost';
         btn.disabled = true;
-        btn.textContent = `Lv ${z.requiredLevel} req`;
+        btn.textContent = `Skill ${z.requiredSkill} req`;
         cta.appendChild(btn);
       } else if (discoveredCount < z.requiredSpecies) {
         const btn = document.createElement('button');

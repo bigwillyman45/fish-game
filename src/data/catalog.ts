@@ -1,6 +1,8 @@
+import { RARE_SPECIES } from './fishing';
 import type {
   AbilityUnlock,
   DecorDef,
+  DiscoveryEntry,
   FishSpecies,
   GearTier,
   Rarity,
@@ -17,6 +19,96 @@ export const MAX_BAIT_STOCK = 15;
 export const MAX_FOOD_STOCK = 30;
 export const STAMINA_REGEN_SECONDS = 45; // 1 stamina every 45s (scarcity!)
 export const FORAGE_COOLDOWN_SECONDS = 25; // Emergency +1 worm & +1 food when broke
+
+// Hunger & feeding tuning
+export const HUNGER_DRAIN_PER_SEC = 0.12; // ~6.5 min from 90 to 35 (cozy, not nagging)
+export const HUNGRY_THRESHOLD = 35; // below this fish produce only 25% pearls
+export const FEED_XP_HUNGER_CAP = 60; // XP is only granted for a meaningful meal
+
+/** XP granted for one flake eaten at the given hunger. 0 when the fish was already full-ish. */
+export function feedXpFor(wasHunger: number): number {
+  return wasHunger < FEED_XP_HUNGER_CAP ? 6 : 0;
+}
+
+// Fish bonding (grows from gated feeding XP stored in fish.xp)
+export interface BondTier {
+  tier: number;
+  name: string;
+  minXp: number;
+  bonusPct: number;
+}
+
+export const BOND_TIERS: BondTier[] = [
+  { tier: 0, name: 'New Friend', minXp: 0, bonusPct: 0 },
+  { tier: 1, name: 'Buddy', minXp: 24, bonusPct: 5 },
+  { tier: 2, name: 'Companion', minXp: 72, bonusPct: 10 },
+  { tier: 3, name: 'Beloved', minXp: 144, bonusPct: 18 },
+  { tier: 4, name: 'Soulmate', minXp: 240, bonusPct: 28 }
+];
+
+export function getBondTier(xp: number): BondTier {
+  const val = Number.isFinite(xp) ? Math.max(0, xp) : 0;
+  let current = BOND_TIERS[0];
+  for (const t of BOND_TIERS) {
+    if (val >= t.minXp) current = t;
+  }
+  return current;
+}
+
+export interface BondInfo {
+  tier: number;
+  name: string;
+  bonusPct: number;
+  xp: number;
+  /** XP needed for the next tier, or null at max bond. */
+  nextXp: number | null;
+  progressPct: number;
+}
+
+export function getBondInfo(fish: { xp: number }): BondInfo {
+  const xp = Number.isFinite(fish.xp) ? Math.max(0, fish.xp) : 0;
+  const cur = getBondTier(xp);
+  const next = BOND_TIERS.find((t) => t.tier === cur.tier + 1) ?? null;
+  const progressPct = next
+    ? Math.max(0, Math.min(100, Math.round(((xp - cur.minXp) / Math.max(1, next.minXp - cur.minXp)) * 100)))
+    : 100;
+  return {
+    tier: cur.tier,
+    name: cur.name,
+    bonusPct: cur.bonusPct,
+    xp,
+    nextXp: next ? next.minXp : null,
+    progressPct
+  };
+}
+
+export function getBondPearlMultiplier(fish: { xp: number }): number {
+  return 1 + getBondTier(fish.xp).bonusPct / 100;
+}
+
+/** Permanent +5% tank pearl rate for each zone whose 5 species are all discovered. */
+export function getCollectionPearlBonus(discoveries: Record<string, DiscoveryEntry> | undefined): number {
+  if (!discoveries) return 0;
+  let pct = 0;
+  for (const z of ZONES) {
+    const list = getZoneSpecies(z.id);
+    if (list.length > 0 && list.every((s) => !!discoveries[s.id])) pct += 5;
+  }
+  return pct;
+}
+
+export function getCollectionPearlMultiplier(discoveries: Record<string, DiscoveryEntry> | undefined): number {
+  return 1 + getCollectionPearlBonus(discoveries) / 100;
+}
+
+export const BOND_CONFIRM_RELEASE_TIER = 1; // Buddy+ fish need a two-tap release confirm
+
+/** Fish that need a confirm before release: Buddy+ bond, or Rare/Mythic species. */
+export function fishNeedsReleaseConfirm(fish: { xp: number; speciesId: string }): boolean {
+  const sp = SPECIES_MAP[fish.speciesId];
+  const rare = !!sp && (sp.rarity === 'rare' || sp.rarity === 'mythic');
+  return rare || getBondTier(fish.xp).tier >= BOND_CONFIRM_RELEASE_TIER;
+}
 
 export const RARITY_META: Record<
   Rarity,
@@ -62,7 +154,7 @@ export const GEAR_TIER_META: Record<GearTier, { label: string; color: string; bg
 
 /**
  * Gut-wrenching Level 1 -> heroic Level 60 line depth curve!
- * Start at a pathetic 14m frayed twine — can barely scratch the Shallow Reef!
+ * Start at a pathetic 14m frayed twine â€” can barely scratch the Shallow Reef!
  */
 export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280];
 
@@ -112,10 +204,10 @@ export const ZONES: ZoneDef[] = [
   {
     id: 'shallow',
     name: 'Shallow Reef',
-    subtitle: 'Sunlit shoals — jellies patrol below 8m',
-    depthLabel: '0m – 48m',
+    subtitle: 'Sunlit shoals â€” jellies patrol below 8m',
+    depthLabel: '0m â€“ 48m',
     minLineDepth: 0,
-    requiredLevel: 1,
+    requiredSkill: 1,
     startDepthMeters: 0,
     maxDepthMeters: 48,
     unlockCost: 0,
@@ -135,9 +227,9 @@ export const ZONES: ZoneDef[] = [
     id: 'kelp',
     name: 'Kelp Forest',
     subtitle: 'Spiky urchins & darting gliders',
-    depthLabel: '0m – 95m',
+    depthLabel: '0m â€“ 95m',
     minLineDepth: 32,
-    requiredLevel: 8,
+    requiredSkill: 75,
     startDepthMeters: 0,
     maxDepthMeters: 95,
     unlockCost: 160,
@@ -157,9 +249,9 @@ export const ZONES: ZoneDef[] = [
     id: 'shipwreck',
     name: 'Sunken Ship',
     subtitle: 'Barracudas guard rare brass treasures',
-    depthLabel: '0m – 160m',
+    depthLabel: '0m â€“ 160m',
     minLineDepth: 64,
-    requiredLevel: 18,
+    requiredSkill: 150,
     startDepthMeters: 0,
     maxDepthMeters: 160,
     unlockCost: 460,
@@ -178,10 +270,10 @@ export const ZONES: ZoneDef[] = [
   {
     id: 'trench',
     name: 'Deep Trench',
-    subtitle: 'Mythic abyss — only Lv 32+ masters survive',
-    depthLabel: '0m – 280m',
+    subtitle: 'Mythic abyss â€” only Lv 32+ masters survive',
+    depthLabel: '0m â€“ 280m',
     minLineDepth: 118,
-    requiredLevel: 32,
+    requiredSkill: 225,
     startDepthMeters: 0,
     maxDepthMeters: 280,
     unlockCost: 1150,
@@ -665,8 +757,10 @@ export const SPECIES: FishSpecies[] = [
   }
 ];
 
+// Named rares (RARE_SPECIES) are catchable and can live in the tank, but they are
+// not part of the 20-species Field Guide list.
 export const SPECIES_MAP: Record<string, FishSpecies> = Object.fromEntries(
-  SPECIES.map((s) => [s.id, s])
+  [...SPECIES, ...RARE_SPECIES].map((s) => [s.id, s])
 );
 
 export const SUPPLIES: SupplyDef[] = [
@@ -675,7 +769,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '3 Bait Worms',
     description: 'Each cast uses 1 worm. Keep casting to climb the depths.',
     cost: 12,
-    icon: '🪱',
+    icon: 'ðŸª±',
     baitGain: 3,
     requiredLevel: 1
   },
@@ -684,7 +778,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '8 Bait Worms',
     description: 'Value tackle tin for longer fishing sessions.',
     cost: 28,
-    icon: '🪣',
+    icon: 'ðŸª£',
     baitGain: 8,
     requiredLevel: 4
   },
@@ -693,7 +787,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '5 Fish Flakes',
     description: 'Feed hungry fish to restore full pearl output + XP.',
     cost: 8,
-    icon: '🥣',
+    icon: 'ðŸ¥£',
     foodGain: 5,
     requiredLevel: 1
   },
@@ -702,7 +796,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: '15 Kelp Pellets',
     description: 'Hearty jar of pellets for a growing aquarium.',
     cost: 20,
-    icon: '🫙',
+    icon: 'ðŸ«™',
     foodGain: 15,
     requiredLevel: 5
   },
@@ -711,7 +805,7 @@ export const SUPPLIES: SupplyDef[] = [
     name: 'Sea Salt Tonic',
     description: 'Instantly restores +3 Angler Stamina for more casts.',
     cost: 22,
-    icon: '⚡',
+    icon: 'âš¡',
     staminaGain: 3,
     requiredLevel: 2
   }

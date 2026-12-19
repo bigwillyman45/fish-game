@@ -106,7 +106,8 @@ export class TideglassGame {
         this.grantXp(xpGain);
         this.dirtySave = true;
         this.syncUI();
-      }
+      },
+      onDecorTapped: () => ({ triggered: false, effect: 'sparkle' })
     });
 
     this.dive = new DiveScene((result) => this.handleDiveFinished(result));
@@ -134,6 +135,15 @@ export class TideglassGame {
         this.aquarium.collectAllPearls();
       },
       onForage: () => this.forage(),
+      onTrainSkill: () => {},
+      onBuyLure: () => {},
+      onSelectLure: () => {},
+      onEquipBobber: () => {},
+      onClaimDaily: () => {},
+      onEnterDerby: () => {},
+      onClaimDerby: () => {},
+      onEquipTitle: () => {},
+      onRenameFish: () => {},
       onOpenSheet: (sheet) => {
         audio.unlock();
         audio.playTap();
@@ -355,8 +365,8 @@ export class TideglassGame {
   private startDive(zoneId: ZoneId): void {
     const zone = ZONE_MAP[zoneId];
     if (!zone || !this.save.unlockedZones.includes(zoneId)) return;
-    if (this.save.level < zone.requiredLevel) {
-      this.ui.showToast(`Reach Lv ${zone.requiredLevel} to fish ${zone.name}`);
+    if (this.save.anglerSkill < zone.requiredSkill) {
+      this.ui.showToast(`Need Angler Skill ${zone.requiredSkill} to fish ${zone.name}`);
       return;
     }
     if (this.save.bait <= 0) {
@@ -445,7 +455,7 @@ export class TideglassGame {
   private unlockZone(zoneId: ZoneId): void {
     const zone = ZONE_MAP[zoneId];
     if (!zone || this.save.unlockedZones.includes(zoneId)) return;
-    if (this.save.level < zone.requiredLevel) return;
+    if (this.save.anglerSkill < zone.requiredSkill) return;
     if (Object.keys(this.save.discoveries).length < zone.requiredSpecies) return;
     if (this.save.pearls < zone.unlockCost) return;
 
@@ -612,6 +622,13 @@ export class TideglassGame {
       divePearls: diveStats.pearls,
       diveCatches: diveStats.catches,
       diveHookCapacity: diveStats.hookCapacity,
+      anglerSkill: this.save.anglerSkill,
+      skillCap: 75,
+      skillRankName: 'Apprentice',
+      effectiveSkill: this.save.anglerSkill,
+      titleName: null,
+      dailyClaimable: false,
+      derbyActive: this.save.derby.active,
       diveShieldCharges: diveStats.shieldCharges,
       diveShieldMax: diveStats.shieldMax,
       tugCooldown: diveStats.tugCooldown,

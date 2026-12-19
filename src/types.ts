@@ -46,6 +46,8 @@ export interface FishSpecies {
   xpValue: number; // Angler XP granted when landed!
   fleeStrength: number; // 0..1 evasive darting when hook approaches
   note: string;
+  /** True for ultra-rare named catches (not part of the 20-species field guide list). */
+  namedRare?: boolean;
 }
 
 export interface ZoneDef {
@@ -54,7 +56,8 @@ export interface ZoneDef {
   subtitle: string;
   depthLabel: string;
   minLineDepth: number;
-  requiredLevel: number;
+  /** Minimum base Angler Skill required to cast here. */
+  requiredSkill: number;
   startDepthMeters: number;
   maxDepthMeters: number;
   unlockCost: number;
@@ -196,6 +199,21 @@ export interface SaveState {
   divesLost: number;
   muted: boolean;
   lastSavedAt: number;
+
+  // --- Angler progression (save version 4+) ---
+  anglerSkill: number; // 1..300
+  skillRank: number; // 0 Apprentice, 1 Journeyman, 2 Expert, 3 Artisan
+  lures: Record<LureId, number>;
+  selectedLure: LureId | null;
+  ownedBobbers: BobberId[];
+  equippedBobber: BobberId;
+  namedRares: Record<string, { count: number; firstAt: number }>;
+  junkCaught: Record<string, number>;
+  achievements: Record<string, number>; // achievement id -> unlocked timestamp
+  equippedTitle: string | null; // title id (achievement id that grants the title)
+  stats: SaveStats;
+  daily: DailyState;
+  derby: DerbyState;
 }
 
 export interface DiveCatchItem {
@@ -223,13 +241,76 @@ export interface DiveResult {
   snapReason?: string;
   reachedBottom: boolean;
   shieldBlocksUsed: number;
+  /** Junk item ids salvaged during this dive (kept even if the line snapped). */
+  junkCatches?: string[];
+  /** True when the line snapped while a mythic fish was attached. */
+  snappedWithMythic?: boolean;
 }
 
 export type GameMode = 'aquarium' | 'dive';
 
 export type ActiveSheet = null | 'dive_select' | 'haul' | 'guide' | 'shop' | 'roster';
 
-export type ShopTab = 'supplies' | 'upgrades' | 'decor' | 'themes';
+export type ShopTab = 'supplies' | 'upgrades' | 'angler' | 'decor' | 'themes';
+
+// ---------------------------------------------------------------------------
+// Angler progression (WoW-style fishing skill)
+// ---------------------------------------------------------------------------
+
+export type LureId = 'glimmer' | 'siren' | 'deep' | 'pearl';
+
+export type BobberId = 'plain' | 'pearl' | 'lantern' | 'shield' | 'salvager' | 'champion';
+
+export type DailyQuestId = 'land_fish_3' | 'land_rare_1' | 'collect_pearls_25' | 'land_fish_6';
+
+export interface DailyState {
+  /** Local calendar date, YYYY-MM-DD. */
+  dateKey: string;
+  questId: DailyQuestId;
+  progress: number;
+  claimed: boolean;
+}
+
+export interface DerbyState {
+  /** Local week key (date of that week's Monday, YYYY-MM-DD). */
+  weekKey: string;
+  active: boolean;
+  castsUsed: number;
+  score: number;
+  bestScore: number;
+  /** 0 = none, 1 = bronze, 2 = silver, 3 = gold. */
+  rewardTier: number;
+  rewarded: boolean;
+}
+
+export interface SaveStats {
+  fishLanded: number;
+  junkLanded: number;
+  divePearls: number;
+  mythicsLanded: number;
+  snapsWithMythic: number;
+}
+
+/** One-cast modifiers derived from the selected lure, equipped bobber and skill. */
+export interface DiveModifiers {
+  effectiveSkill: number;
+  luckLevels: number;
+  depthBonusMeters: number;
+  pearlMult: number;
+  pearlRadiusMult: number;
+  hazardRadiusMult: number;
+  shieldBonus: number;
+  junkPearlMult: number;
+}
+
+export type DecorTapEffect = 'pearl' | 'bloom' | 'bubbles' | 'sparkle';
+
+export interface DecorTapResult {
+  triggered: boolean;
+  effect: DecorTapEffect;
+  pearlValue?: number;
+  message?: string;
+}
 
 export interface HudSnapshot {
   mode: GameMode;
@@ -273,4 +354,12 @@ export interface HudSnapshot {
   steadyMaxCooldown: number;
   steadyActiveSec: number;
   steadyUnlocked: boolean;
+  // Angler progression
+  anglerSkill: number;
+  skillCap: number;
+  skillRankName: string;
+  effectiveSkill: number;
+  titleName: string | null;
+  dailyClaimable: boolean;
+  derbyActive: boolean;
 }
