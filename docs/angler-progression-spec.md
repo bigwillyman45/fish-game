@@ -41,6 +41,12 @@ hunger and collection-bonus helpers live in `src/data/catalog.ts`.
   (mythic/named rare) Angler Skill, clamped to the current rank cap. Junk
   grants none. Show a toast such as `Angler Skill +2  (82/150)`.
 - **At cap.** `Skill cap reached (75). Train Journeyman at the Dock Trainer.`
+- **Training rule.** `getTrainSkillState(save)` in `fishing.ts` is the single
+  source of truth: the next manual requires the current rank's cap to be full
+  (`anglerSkill >= cap`), the character-level requirement and the pearl cost.
+  `trainSkill()` refuses unless `canTrain` is true; on success it deducts the
+  cost, increments `skillRank`, plays the purchase fanfare and toasts the new
+  rank name.
 - **Zone access.** `ZoneDef.requiredSkill` replaces `requiredLevel` as the
   casting gate. A zone still needs to be unlocked with pearls and discovered
   species as before. `startDive` refuses when `save.anglerSkill` is below the

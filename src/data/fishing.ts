@@ -65,6 +65,30 @@ export function getNextSkillRank(rank: number): SkillRankDef | null {
   return SKILL_RANKS[rank + 1] ?? null;
 }
 
+export interface TrainSkillState {
+  next: SkillRankDef | null;
+  atCap: boolean;
+  canTrain: boolean;
+  reason: string | null;
+}
+
+/**
+ * Training rule: you must have filled the current rank's cap, meet the next
+ * manual's character-level requirement and afford its pearl cost.
+ */
+export function getTrainSkillState(
+  save: Pick<SaveState, 'anglerSkill' | 'skillRank' | 'level' | 'pearls'>
+): TrainSkillState {
+  const cap = getSkillCap(save.skillRank);
+  const atCap = save.anglerSkill >= cap;
+  const next = getNextSkillRank(save.skillRank);
+  if (!next) return { next: null, atCap, canTrain: false, reason: null };
+  if (!atCap) return { next, atCap, canTrain: false, reason: `Reach skill ${cap}` };
+  if (save.level < next.requiredLevel) return { next, atCap, canTrain: false, reason: `Lv ${next.requiredLevel} req` };
+  if (save.pearls < next.cost) return { next, atCap, canTrain: false, reason: `Need ${next.cost} pearls` };
+  return { next, atCap, canTrain: true, reason: null };
+}
+
 /** Lowest rank whose cap covers the given skill (used for save migration). */
 export function getRankForSkill(skill: number): number {
   const s = clampSkill(skill);
