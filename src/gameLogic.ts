@@ -17,7 +17,9 @@ import {
   ensureDerbyWeek,
   getWeekKey
 } from './data/fishing';
+import { CRAFT_MAP, craftRecipe, getCraftCheck } from './data/crafting';
 import { ACCESSORY_MAP, DYE_MAP } from './data/customization';
+import { LEVIATHAN_MAP, type LeviathanDef } from './data/leviathans';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { DecorKind, DecorTapEffect, DiveResult, FishInstance, Rarity, SaveState } from './types';
 
@@ -344,4 +346,59 @@ export function purchaseAccessory(save: SaveState, id: AccessoryId, fish?: FishI
     else fish.accessoryId = id;
   }
   return def.name;
+}
+
+// ---------------------------------------------------------------------------
+// Leviathans, Tackle Bench and Endless Deep Dive (Drop 1)
+// ---------------------------------------------------------------------------
+
+/** Minimum Angler rank (Expert) to enter the Endless Deep Dive. */
+export const ENDLESS_REQUIRED_RANK = 2;
+export const ENDLESS_LINE_METERS = 420;
+
+export function canStartEndless(save: Pick<SaveState, 'skillRank'>): boolean {
+  return save.skillRank >= ENDLESS_REQUIRED_RANK;
+}
+
+/** Endless score: depth plus kept loot (loot is lost when the line snaps). */
+export function getEndlessScore(result: DiveResult): number {
+  const loot = result.snapped
+    ? 0
+    : Math.max(0, result.pearlsCollected) +
+      Math.max(0, result.bonusPearls) +
+      20 * result.catches.length +
+      10 * (result.junkCatches?.length ?? 0);
+  return Math.round(Math.max(0, result.maxDepth) + loot);
+}
+
+/** Scores an endless result, stores it on the result and updates the best. Returns whether it is a new record. */
+export function applyEndlessResult(save: SaveState, result: DiveResult): { score: number; newRecord: boolean } {
+  const score = getEndlessScore(result);
+  result.endlessScore = score;
+  const newRecord = score > (save.endlessBest ?? 0);
+  result.endlessNewRecord = newRecord;
+  if (newRecord) save.endlessBest = score;
+  return { score, newRecord };
+}
+
+/** Record a landed leviathan: counts, trophy, pearls. XP is granted by the caller. Returns the def or null. */
+export function applyLandedBoss(save: SaveState, bossId: string | undefined): LeviathanDef | null {
+  if (!bossId) return null;
+  const def = LEVIATHAN_MAP[bossId];
+  if (!def) return null;
+  save.leviathansDefeated[def.id] = (save.leviathansDefeated[def.id] ?? 0) + 1;
+  save.trophies[def.trophyId] = (save.trophies[def.trophyId] ?? 0) + 1;
+  save.pearls += def.rewardPearls;
+  save.totalPearlsEarned += def.rewardPearls;
+  return def;
+}
+
+export function canCraft(save: SaveState, recipeId: string): boolean {
+  return getCraftCheck(save, recipeId).ok;
+}
+
+/** Craft a Tackle Bench recipe. Returns its name or null. */
+export function craftTackle(save: SaveState, recipeId: string): string | null {
+  if (!CRAFT_MAP[recipeId]) return null;
+  return craftRecipe(save, recipeId);
 }

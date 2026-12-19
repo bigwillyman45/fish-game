@@ -4,6 +4,7 @@ import {
   FEED_XP_HUNGER_CAP,
   HUNGER_DRAIN_PER_SEC,
   HUNGRY_THRESHOLD,
+  ZONES,
   fishNeedsReleaseConfirm,
   feedXpFor,
   getBondInfo,
@@ -75,7 +76,7 @@ describe('collection bonus', () => {
     discoverAll(s, 'kelp');
     expect(getCollectionPearlMultiplier(s.discoveries)).toBeCloseTo(1.1);
     discoverAll(s);
-    expect(getCollectionPearlBonus(s.discoveries)).toBe(20);
+    expect(getCollectionPearlBonus(s.discoveries)).toBe(ZONES.length * 5);
     expect(getCollectionPearlBonus(undefined)).toBe(0);
   });
 });

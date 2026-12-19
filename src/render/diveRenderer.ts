@@ -30,6 +30,24 @@ import type {
   SaveState,
   ZoneId
 } from '../types';
+import {
+  BOSS_ROUNDS,
+  BOSS_TELEGRAPH_SEC,
+  awakenBoss,
+  createBossState,
+  failedRoundKnocksFish,
+  getLandedBossId,
+  getLeviathanForZone,
+  isBossActive,
+  isBossTelegraph,
+  parryBoss,
+  rollBoss,
+  shouldBossAwaken,
+  tickBoss,
+  type BossState,
+  type BossStep,
+  type LeviathanDef
+} from '../data/leviathans';
 import { drawFish } from './fishRenderer';
 
 const PX_PER_METER = 32;
@@ -71,7 +89,7 @@ interface DivePearl {
 
 interface DiveHazard {
   id: number;
-  kind: 'jelly' | 'urchin' | 'barracuda';
+  kind: 'jelly' | 'urchin' | 'barracuda' | 'eel';
   x: number;
   baseX: number;
   y: number;
@@ -141,7 +159,21 @@ export interface DiveLiveStats {
   steadyMaxCooldown: number;
   steadyActiveSec: number;
   steadyUnlocked: boolean;
+  bossName: string | null;
+  bossStrikes: number;
+  bossRounds: number;
+  /** Seconds left on the current leviathan telegraph (0 when none). */
+  bossTelegraphSec: number;
 }
+
+export interface DiveStartOptions {
+  /** Force the zone's leviathan to lurk this dive (debug). */
+  forceBoss?: boolean;
+}
+
+const ENDLESS_LINE_METERS = 420;
+const BOSS_HOLD_Y = 3.5 * PX_PER_METER; // The leviathan keeps the hook below this until the fight resolves.
+const BOSS_REEL_SLOW = 0.42;
 
 const TUG_ABILITY = ABILITIES.find((a) => a.id === 'tug') ?? { unlockLevel: 5, cooldownSec: 6 };
 const STEADY_ABILITY = ABILITIES.find((a) => a.id === 'steady') ?? { unlockLevel: 12, cooldownSec: 11 };
@@ -208,6 +240,17 @@ export class DiveScene {
   private nextId = 1;
   private pools: DivePool[] = [];
 
+  // Leviathan encounter + endless mode
+  private endless = false;
+  private columnPx = 48 * PX_PER_METER;
+  private boss: BossState | null = null;
+  private bossDef: LeviathanDef | null = null;
+  private bossX = 195;
+  private bossOffset = 260;
+  private bossPhase = 0;
+  private bossFade = 1;
+  private bossBanner = 0;
+
   // Angler progression modifiers for this cast
   private modifiers: DiveModifiers = DEFAULT_DIVE_MODIFIERS;
   private mastery = 0;
@@ -230,7 +273,12 @@ export class DiveScene {
     this.targetX = Math.min(this.width - 34, Math.max(34, this.targetX));
   }
 
-  start(zoneId: ZoneId, save: SaveState, modifiers: DiveModifiers = DEFAULT_DIVE_MODIFIERS): void {
+  start(
+    zoneId: ZoneId,
+    save: SaveState,
+    modifiers: DiveModifiers = DEFAULT_DIVE_MODIFIERS,
+    options: DiveStartOptions = {}
+  ): void {
     this.zoneId = zoneId;
     this.phase = 'casting';
     this.time = 0;
@@ -249,17 +297,18 @@ export class DiveScene {
     this.junkCatches = [];
     this.pools = [];
     this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
-    this.maxLineDepth = Math.min(
-      zone.maxDepthMeters,
-      getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters
-    );
+    this.endless = modifiers.endless === true;
+    this.maxLineDepth = this.endless
+      ? ENDLESS_LINE_METERS
+      : Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters);
+    this.columnPx = Math.max(zone.maxDepthMeters, this.endless ? ENDLESS_LINE_METERS : 0) * PX_PER_METER;
     this.maxLinePx = this.maxLineDepth * PX_PER_METER;
     this.hookCapacity = getHookCapacity(save.upgrades.hook);
     this.steerMult = getSteerMult(save.upgrades.weight);
 
     // Classic WoW level-gated kit
     this.tugUnlocked = save.level >= TUG_ABILITY.unlockLevel;
-    this.tugMaxCooldown = TUG_ABILITY.cooldownSec;
+    this.tugMaxCooldown = TUG_ABILITY.cooldownSec * (modifiers.tugCooldownMult ?? 1);
     this.tugCooldown = 0;
     this.tugDashTimer = 0;
     this.tugDashDir = 1;
@@ -295,6 +344,18 @@ export class DiveScene {
     this.pearlsCollected = 0;
     this.discoveredSet = new Set(Object.keys(save.discoveries));
 
+    // Leviathan: 18% chance (or forced), never in the Endless Deep Dive.
+    this.bossDef = null;
+    this.boss = null;
+    this.bossFade = 1;
+    this.bossBanner = 0;
+    this.bossOffset = 260;
+    this.bossX = this.width * 0.5;
+    if (rollBoss(options.forceBoss === true, this.endless)) {
+      this.bossDef = getLeviathanForZone(zoneId);
+      if (this.bossDef) this.boss = createBossState();
+    }
+
     this.generateWaterColumn();
     audio.playDiveStart();
   }
@@ -316,11 +377,22 @@ export class DiveScene {
       steadyCooldown: Math.max(0, this.steadyCooldown),
       steadyMaxCooldown: this.steadyMaxCooldown,
       steadyActiveSec: Math.max(0, this.steadyActiveSec),
-      steadyUnlocked: this.steadyUnlocked
+      steadyUnlocked: this.steadyUnlocked,
+      bossName: this.boss && this.bossDef && this.boss.phase !== 'lurking' && this.boss.phase !== 'escaped'
+        ? this.bossDef.name
+        : null,
+      bossStrikes: this.boss?.strikes ?? 0,
+      bossRounds: this.boss?.round ?? 0,
+      bossTelegraphSec: this.boss && isBossTelegraph(this.boss) ? Math.max(0, this.boss.timer) : 0
     };
   }
 
   triggerTug(): void {
+    // A live leviathan telegraph is always parried by Tug: no unlock, cooldown or cost applies.
+    if (this.boss && isBossTelegraph(this.boss) && this.phase === 'reeling') {
+      this.applyBossStep(parryBoss(this.boss));
+      return;
+    }
     if (!this.tugUnlocked || this.tugCooldown > 0) return;
     if (this.phase !== 'descending' && this.phase !== 'reeling') return;
 
@@ -484,12 +556,14 @@ export class DiveScene {
 
   private generateWaterColumn(): void {
     const zone = ZONE_MAP[this.zoneId];
-    const maxGeneratePx = zone.maxDepthMeters * PX_PER_METER;
+    const maxGeneratePx = this.columnPx;
+    const zonePx = zone.maxDepthMeters * PX_PER_METER;
     const safeTopPx = 4.2 * PX_PER_METER; // Grace stretch near surface
     const step = 126;
 
     for (let y = safeTopPx; y < maxGeneratePx + 180; y += step) {
-      const bandFrac = Math.min(1, y / maxGeneratePx);
+      const bandFrac = Math.min(1, y / zonePx);
+      const ramp = Math.min(1, y / maxGeneratePx);
 
       // Decorative canyon walls
       this.walls.push({
@@ -548,10 +622,16 @@ export class DiveScene {
       }
 
       // Fair, high-contrast line-snapping hazards!
-      const hazChance = Math.min(0.84, zone.hazardDensity * (0.65 + bandFrac * 0.45));
+      const endlessRamp = this.endless ? 1 + ramp * 0.5 : 1;
+      const hazChance = Math.min(0.9, zone.hazardDensity * (0.65 + bandFrac * 0.45) * endlessRamp);
       if (y > 6.5 * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
         const hx = 62 + Math.random() * Math.max(80, this.width - 124);
         this.spawnHazard(hx, y + (Math.random() - 0.5) * 44);
+        // Endless: hazards thicken with depth (a second hazard in the same band).
+        if (this.endless && ramp > 0.3 && Math.random() < (ramp - 0.3) * 0.7) {
+          const hx2 = 62 + Math.random() * Math.max(80, this.width - 124);
+          this.spawnHazard(hx2, y + 40 + (Math.random() - 0.5) * 44);
+        }
       }
     }
 
@@ -588,15 +668,20 @@ export class DiveScene {
 
   private spawnHazard(x: number, y: number): void {
     const zone = ZONE_MAP[this.zoneId];
-    let kind: 'jelly' | 'urchin' | 'barracuda' = 'jelly';
-    if (zone.hazardType === 'urchin') {
+    let kind: DiveHazard['kind'] = 'jelly';
+    if (zone.hazardType === 'eel') {
+      const roll = Math.random();
+      kind = roll < 0.46 ? 'eel' : roll < 0.64 ? 'barracuda' : roll < 0.82 ? 'urchin' : 'jelly';
+    } else if (zone.hazardType === 'urchin') {
       kind = Math.random() < 0.72 ? 'urchin' : 'jelly';
     } else if (zone.hazardType === 'jelly_shark') {
       kind = Math.random() < 0.46 ? 'barracuda' : Math.random() < 0.55 ? 'urchin' : 'jelly';
     } else if (zone.hazardType === 'deep_mix') {
       const roll = Math.random();
-      kind = roll < 0.42 ? 'barracuda' : roll < 0.74 ? 'urchin' : 'jelly';
+      kind = roll < 0.38 ? 'barracuda' : roll < 0.66 ? 'urchin' : roll < 0.88 ? 'jelly' : 'eel';
     }
+    // Endless: electric eels join the mix deep below the trench floor.
+    if (this.endless && y > 280 * PX_PER_METER && Math.random() < 0.3) kind = 'eel';
     const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     this.hazards.push({
       id: this.nextId++,
@@ -604,11 +689,16 @@ export class DiveScene {
       x,
       baseX: x,
       y,
-      vx: kind === 'barracuda' ? facing * (95 + Math.random() * 45) : 0,
+      vx:
+        kind === 'eel'
+          ? facing * (140 + Math.random() * 50)
+          : kind === 'barracuda'
+            ? facing * (95 + Math.random() * 45)
+            : 0,
       facing,
       phase: Math.random() * Math.PI * 2,
-      radius: kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
-      speed: kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
+      radius: kind === 'eel' ? 13 : kind === 'barracuda' ? 16 : kind === 'urchin' ? 18 : 17,
+      speed: kind === 'eel' ? 1.7 : kind === 'barracuda' ? 1.3 : kind === 'jelly' ? 1.0 : 0.6
     });
   }
 
@@ -631,7 +721,7 @@ export class DiveScene {
 
   /** 1-2 interactive pools per dive, placed at reachable depths without overlapping. */
   private generatePools(): void {
-    const count = Math.random() < 0.5 ? 1 : 2;
+    const count = (Math.random() < 0.5 ? 1 : 2) + Math.max(0, Math.floor(this.modifiers.poolBonus ?? 0));
     const radius = 36;
     const minY = this.maxLinePx * 0.15;
     const maxY = this.maxLinePx * 0.95;
@@ -752,6 +842,8 @@ export class DiveScene {
     this.shakeTimer = 0.42;
     this.flashAlpha = 0.6;
     audio.playLineSnap();
+    // The fight is over: stop the telegraph banner and boss bar.
+    if (this.boss && isBossActive(this.boss)) this.boss.phase = 'escaped';
 
     this.spawnBurst(this.hookX, this.hookY, '#ff8599', 16);
     this.spawnText(this.hookX, this.hookY - 22, 'LINE SNAPPED!', '#ff96a8');
@@ -880,11 +972,14 @@ export class DiveScene {
           reachedBottom: this.reachedBottom,
           shieldBlocksUsed: this.shieldBlocksUsed,
           junkCatches: [...this.junkCatches],
-          snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic')
+          snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic'),
+          endless: this.endless || undefined
         });
       }
       return;
     }
+
+    this.updateBoss(dt, worldDt);
 
     // Horizontal steering (drag / mouse / A-D / arrows) — heavy at Lv 1, razor sharp at max!
     let kx = 0;
@@ -957,8 +1052,11 @@ export class DiveScene {
       // Smoothly track hook in upper-third so player reads hazards below
       this.hookCamOffset += (0.34 - this.hookCamOffset) * Math.min(1, 5 * dt);
     } else if (this.phase === 'reeling') {
-      const reelSpeed = 235 + Math.min(70, (this.steerMult - 1) * 80);
+      const bossFight = !!this.boss && isBossActive(this.boss);
+      const reelSpeed = (235 + Math.min(70, (this.steerMult - 1) * 80)) * (bossFight ? BOSS_REEL_SLOW : 1);
       this.hookY -= reelSpeed * dt;
+      // The leviathan keeps the line from surfacing until the fight is resolved.
+      if (bossFight && this.hookY < BOSS_HOLD_Y) this.hookY = BOSS_HOLD_Y;
 
       if (Math.random() < 0.5) {
         this.particles.push({
@@ -1004,7 +1102,9 @@ export class DiveScene {
           reachedBottom: this.reachedBottom,
           shieldBlocksUsed: this.shieldBlocksUsed,
           junkCatches: [...this.junkCatches],
-          snappedWithMythic: false
+          snappedWithMythic: false,
+          bossId: getLandedBossId(this.boss, this.bossDef?.id ?? null, false),
+          endless: this.endless || undefined
         });
         return;
       }
@@ -1021,6 +1121,93 @@ export class DiveScene {
 
     // Check tight skill-based collisions!
     this.checkCollisions();
+  }
+
+  private updateBoss(dt: number, worldDt: number): void {
+    const boss = this.boss;
+    const def = this.bossDef;
+    if (!boss || !def) return;
+    this.bossPhase += dt;
+    this.bossBanner = Math.max(0, this.bossBanner - dt);
+
+    if (boss.phase === 'lurking') {
+      if (this.phase === 'descending' && shouldBossAwaken(this.hookY, this.maxLinePx) && awakenBoss(boss)) {
+        this.bossBanner = 2.2;
+        this.bossX = this.hookX < this.width * 0.5 ? this.width * 0.7 : this.width * 0.3;
+        this.shakeTimer = Math.max(this.shakeTimer, 0.3);
+        audio.playReelFlip();
+        this.spawnText(this.width * 0.5, this.hookY + 120, `${def.name} stirs...`, '#ff9fb2');
+      }
+      return;
+    }
+
+    this.applyBossStep(tickBoss(boss, worldDt, this.phase === 'reeling'));
+
+    // Visual position: chases the hook from below and lunges closer during a telegraph.
+    let targetOffset = this.phase === 'descending' ? 250 : 160;
+    if (boss.phase === 'telegraph') {
+      const progress = 1 - Math.max(0, boss.timer) / BOSS_TELEGRAPH_SEC;
+      targetOffset = 150 - progress * 95;
+    } else if (boss.phase === 'subdued') {
+      targetOffset = 82;
+    } else if (boss.phase === 'escaped') {
+      targetOffset = 620;
+      this.bossFade = Math.max(0, this.bossFade - dt * 0.7);
+    }
+    this.bossOffset += (targetOffset - this.bossOffset) * Math.min(1, dt * (boss.phase === 'telegraph' ? 6 : 3));
+    this.bossX += (this.hookX - this.bossX) * Math.min(1, dt * 1.4);
+  }
+
+  /** Apply the visual/gameplay side effects of one leviathan state machine step. */
+  private applyBossStep(step: BossStep | null): void {
+    const boss = this.boss;
+    const def = this.bossDef;
+    if (!step || !boss || !def) return;
+    if (step.type === 'telegraph') {
+      this.shakeTimer = Math.max(this.shakeTimer, 0.22);
+      this.flashAlpha = Math.max(this.flashAlpha, 0.18);
+      audio.playReelFlip();
+      this.spawnText(this.hookX, this.hookY - 26, 'LEVIATHAN LUNGES - TUG!', '#ff8fa6');
+      return;
+    }
+    const round = Math.min(BOSS_ROUNDS, boss.round);
+    if (step.hit) {
+      this.shakeTimer = Math.max(this.shakeTimer, 0.16);
+      audio.playAbility();
+      this.particles.push({
+        x: this.hookX,
+        y: this.hookY,
+        vx: 0,
+        vy: 0,
+        size: 14,
+        color: '#ffe37a',
+        alpha: 0.95,
+        life: 0.45,
+        maxLife: 0.45,
+        kind: 'ring'
+      });
+      this.spawnBurst(this.hookX, this.hookY, '#ffe37a', 12);
+      this.spawnText(this.hookX, this.hookY - 24, `STRIKE! (${boss.strikes}/${round})`, '#ffe37a');
+    } else {
+      audio.playHookFull();
+      this.spawnText(this.hookX, this.hookY - 24, 'MISSED!', '#ff9aa8');
+      if (failedRoundKnocksFish(this.attached.length)) {
+        const lost = this.attached.pop();
+        const lostCatch = this.catches.pop();
+        if (lost && lostCatch?.isNew) this.discoveredSet.delete(lostCatch.speciesId);
+        if (lost) {
+          this.spawnSplash(this.hookX, this.hookY + 16, 8);
+          this.spawnText(this.hookX, this.hookY + 30, `${lost.species.name} slipped off!`, '#ffd9a0');
+        }
+      }
+    }
+    if (step.final === 'subdued') {
+      this.bossBanner = 2;
+      this.spawnBurst(this.hookX, this.hookY + 60, '#ffe37a', 22);
+      this.spawnText(this.hookX, this.hookY - 46, `${def.name} subdued!`, '#8ff7ff');
+    } else if (step.final === 'escaped') {
+      this.spawnText(this.hookX, this.hookY - 46, `${def.name} slips away... "Not today, little angler."`, '#ff9fb2');
+    }
   }
 
   private updateEntities(dt: number): void {
@@ -1083,8 +1270,10 @@ export class DiveScene {
       hz.phase += dt * 2.4 * hz.speed;
       if (hz.kind === 'jelly') {
         hz.x = hz.baseX + Math.sin(hz.phase * 0.7) * 42;
-      } else if (hz.kind === 'barracuda') {
-        hz.x += hz.vx * dt;
+      } else if (hz.kind === 'barracuda' || hz.kind === 'eel') {
+        // Eels surge in sudden electric lunges between slower patrols.
+        const surge = hz.kind === 'eel' ? 1 + 0.9 * Math.pow(Math.max(0, Math.sin(hz.phase * 0.55)), 6) : 1;
+        hz.x += hz.vx * surge * dt;
         if (hz.x < 34) {
           hz.x = 34;
           hz.vx = Math.abs(hz.vx);
@@ -1133,7 +1322,9 @@ export class DiveScene {
           }
 
           const label =
-            hz.kind === 'barracuda'
+            hz.kind === 'eel'
+              ? 'Shocked by an Electric Eel!'
+              : hz.kind === 'barracuda'
               ? 'Snapped by a Barracuda!'
               : hz.kind === 'urchin'
                 ? 'Cut on a Spiky Urchin!'
@@ -1426,6 +1617,9 @@ export class DiveScene {
       this.drawPool(ctx, pool, sy);
     }
 
+    // 6c. The leviathan, a huge shadow below the hook
+    this.drawBoss(ctx);
+
     // 7. Swimming fish (fish below MAX LINE tease as mysterious glowing shadows!)
     for (const f of this.fish) {
       const sy = f.y - this.cameraY;
@@ -1564,6 +1758,9 @@ export class DiveScene {
       ctx.restore();
     }
 
+    // Leviathan telegraph / status banner
+    this.drawBossBanner(ctx);
+
     // Dreamy cyan time-slow vignette tint while Steady Line is active!
     if (this.steadyActiveSec > 0) {
       const fade = Math.min(1, this.steadyActiveSec / 0.45);
@@ -1586,6 +1783,119 @@ export class DiveScene {
       ctx.fillRect(0, 0, w, h);
     }
 
+    ctx.restore();
+  }
+
+  private drawBoss(ctx: CanvasRenderingContext2D): void {
+    const boss = this.boss;
+    const def = this.bossDef;
+    if (!boss || !def || boss.phase === 'lurking' || this.bossFade <= 0.01) return;
+    const sy = this.hookY + this.bossOffset - this.cameraY;
+    if (sy < -260 || sy > this.height + 260) return;
+    const sp = def.species;
+    const telegraph = boss.phase === 'telegraph';
+    const progress = telegraph ? 1 - Math.max(0, boss.timer) / BOSS_TELEGRAPH_SEC : 0;
+    const bossR = Math.min(sp.baseSize * 0.9, this.width * 0.3);
+    const scale = (bossR / sp.baseSize) * (1 + progress * 0.28);
+    const facing: 1 | -1 = this.bossX >= this.width * 0.5 ? -1 : 1;
+    const bob = Math.sin(this.bossPhase * 1.6) * 6;
+    const drawR = bossR * (1 + progress * 0.28);
+
+    ctx.save();
+    ctx.globalAlpha = this.bossFade * (boss.phase === 'subdued' ? 0.82 : 0.9);
+    // Dark ominous halo
+    const hg = ctx.createRadialGradient(this.bossX, sy + bob, drawR * 0.2, this.bossX, sy + bob, drawR * 2.2);
+    hg.addColorStop(0, telegraph ? 'rgba(255, 70, 100, 0.34)' : 'rgba(4, 6, 18, 0.55)');
+    hg.addColorStop(1, 'rgba(4, 6, 18, 0)');
+    ctx.fillStyle = hg;
+    ctx.beginPath();
+    ctx.arc(this.bossX, sy + bob, drawR * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    drawFish(ctx, sp, {
+      x: this.bossX,
+      y: sy + bob,
+      scale,
+      facing,
+      phase: this.bossPhase * 3.2,
+      glowBoost: 0.5 + progress * 0.5
+    });
+    // Glowing eyes
+    const eyeX = this.bossX + facing * drawR * 0.55;
+    const eyeY = sy + bob - drawR * 0.14;
+    for (const dx of [-1, 1]) {
+      const ex = eyeX + dx * drawR * 0.09 * facing;
+      const eg = ctx.createRadialGradient(ex, eyeY, 1, ex, eyeY, drawR * 0.2);
+      eg.addColorStop(0, telegraph ? 'rgba(255, 90, 110, 1)' : 'rgba(255, 220, 140, 0.95)');
+      eg.addColorStop(1, 'rgba(255, 90, 110, 0)');
+      ctx.fillStyle = eg;
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, drawR * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Subdued: a taut tether from the hook to the leviathan
+    if (boss.phase === 'subdued') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 227, 122, 0.8)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(this.hookX, this.hookY - this.cameraY);
+      ctx.lineTo(this.bossX, sy + bob - drawR * 0.4);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawBossBanner(ctx: CanvasRenderingContext2D): void {
+    const boss = this.boss;
+    const def = this.bossDef;
+    if (!boss || !def) return;
+    const w = this.width;
+    const telegraph = boss.phase === 'telegraph';
+    if (!telegraph && this.bossBanner <= 0) return;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    if (telegraph) {
+      const left = Math.max(0, boss.timer) / BOSS_TELEGRAPH_SEC;
+      const pulse = 1 + Math.sin(this.time * 18) * 0.05;
+      // Red edge vignette
+      const vg = ctx.createRadialGradient(w * 0.5, this.height * 0.5, Math.min(w, this.height) * 0.3, w * 0.5, this.height * 0.5, Math.max(w, this.height) * 0.7);
+      vg.addColorStop(0, 'rgba(255, 60, 90, 0)');
+      vg.addColorStop(1, `rgba(255, 60, 90, ${0.18 + 0.12 * Math.sin(this.time * 14)})`);
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, w, this.height);
+      ctx.translate(w * 0.5, this.height * 0.27);
+      ctx.scale(pulse, pulse);
+      ctx.font = `800 ${Math.max(18, Math.min(30, w * 0.07))}px Fredoka, Nunito, sans-serif`;
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = 'rgba(40, 6, 20, 0.9)';
+      ctx.strokeText('LEVIATHAN LUNGES - TUG!', 0, 0);
+      ctx.fillStyle = '#ffb3c1';
+      ctx.fillText('LEVIATHAN LUNGES - TUG!', 0, 0);
+      // Time bar
+      const bw = Math.min(240, w * 0.6);
+      ctx.fillStyle = 'rgba(20, 6, 14, 0.7)';
+      ctx.fillRect(-bw / 2, 14, bw, 9);
+      ctx.fillStyle = left > 0.35 ? '#ffd36a' : '#ff6a86';
+      ctx.fillRect(-bw / 2, 14, bw * left, 9);
+      ctx.font = '700 12px Fredoka, Nunito, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.strokeText('Press Tug or Space!', 0, 42);
+      ctx.fillText('Press Tug or Space!', 0, 42);
+    } else {
+      ctx.globalAlpha = Math.min(1, this.bossBanner);
+      ctx.font = `800 ${Math.max(16, Math.min(24, w * 0.06))}px Fredoka, Nunito, sans-serif`;
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(6, 12, 30, 0.9)';
+      const text = boss.phase === 'subdued' ? `${def.name} subdued! Reel it home!` : `${def.name} stirs below...`;
+      ctx.strokeText(text, w * 0.5, this.height * 0.27);
+      ctx.fillStyle = boss.phase === 'subdued' ? '#8ff7ff' : '#ff9fb2';
+      ctx.fillText(text, w * 0.5, this.height * 0.27);
+    }
     ctx.restore();
   }
 
@@ -1821,6 +2131,52 @@ export class DiveScene {
       ctx.beginPath();
       ctx.arc(-4, -4, 3.8, 0, Math.PI * 2);
       ctx.fill();
+    } else if (hz.kind === 'eel') {
+      // Electric Eel: long narrow ribbon with a cyan/yellow electric glow
+      ctx.scale(hz.facing, 1);
+      const zap = 0.5 + 0.5 * Math.sin(this.time * 14 + hz.id);
+      const eg = ctx.createRadialGradient(0, 0, 4, 0, 0, 40);
+      eg.addColorStop(0, `rgba(120, 250, 255, ${0.35 + zap * 0.3})`);
+      eg.addColorStop(1, 'rgba(120, 250, 255, 0)');
+      ctx.fillStyle = eg;
+      ctx.beginPath();
+      ctx.arc(0, 0, 40, 0, Math.PI * 2);
+      ctx.fill();
+      // Wavy body made of tapering segments
+      for (let i = 0; i < 9; i++) {
+        const t = i / 8;
+        const bx = 20 - t * 46;
+        const by = Math.sin(hz.phase * 2.6 - t * 5) * (3 + t * 6);
+        const rad = 6.4 - t * 3.8;
+        ctx.fillStyle = i % 2 === 0 ? '#1f3a6e' : '#27508a';
+        ctx.beginPath();
+        ctx.arc(bx, by, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffe66b';
+        ctx.beginPath();
+        ctx.arc(bx, by + rad * 0.45, rad * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Head, eye, crackling bolts
+      ctx.fillStyle = '#2d5f9a';
+      ctx.beginPath();
+      ctx.ellipse(21, 0, 8, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff17a';
+      ctx.beginPath();
+      ctx.arc(24, -2, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = zap > 0.5 ? '#8ff9ff' : '#ffee66';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-6, -12);
+      ctx.lineTo(-1, -7);
+      ctx.lineTo(-5, -4);
+      ctx.lineTo(1, 0);
+      ctx.moveTo(8, 12);
+      ctx.lineTo(4, 8);
+      ctx.lineTo(9, 5);
+      ctx.stroke();
     } else {
       // Snapping Barracuda / Reef Shark
       ctx.scale(hz.facing, 1);

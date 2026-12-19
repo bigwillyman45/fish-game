@@ -1,3 +1,4 @@
+import { getCraftedModifiers } from './crafting';
 import type {
   BobberId,
   DailyQuestId,
@@ -28,17 +29,19 @@ export const SKILL_RANKS: SkillRankDef[] = [
   { rank: 0, name: 'Apprentice', cap: 75, cost: 0, requiredLevel: 1 },
   { rank: 1, name: 'Journeyman', cap: 150, cost: 120, requiredLevel: 8 },
   { rank: 2, name: 'Expert', cap: 225, cost: 350, requiredLevel: 18 },
-  { rank: 3, name: 'Artisan', cap: 300, cost: 900, requiredLevel: 32 }
+  { rank: 3, name: 'Artisan', cap: 300, cost: 900, requiredLevel: 32 },
+  { rank: 4, name: 'Master', cap: 375, cost: 1800, requiredLevel: 45 }
 ];
 
-export const MAX_ANGLER_SKILL = 300;
+export const MAX_ANGLER_SKILL = 375;
 
 /** Minimum base Angler Skill required to cast in each zone. */
 export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
   shallow: 1,
   kelp: 75,
   shipwreck: 150,
-  trench: 225
+  trench: 225,
+  cathedral: 300
 };
 
 export const ROD_SKILL_BONUS: Record<string, number> = {
@@ -321,15 +324,18 @@ export function getBaseEffectiveSkill(save: Pick<SaveState, 'anglerSkill' | 'lev
 export function buildDiveModifiers(save: SaveState): DiveModifiers {
   const lure = getEquippedLureDef(save);
   const bob = getEquippedBobberDef(save);
+  const craft = getCraftedModifiers(save.crafted);
   return {
     effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0),
-    luckLevels: lure?.luckLevels ?? 0,
-    depthBonusMeters: lure?.depthBonusM ?? 0,
-    pearlMult: (lure?.pearlMult ?? 1) * bob.divePearlMult,
+    luckLevels: (lure?.luckLevels ?? 0) + craft.luckLevels,
+    depthBonusMeters: (lure?.depthBonusM ?? 0) + craft.depthBonusMeters,
+    pearlMult: (lure?.pearlMult ?? 1) * bob.divePearlMult * craft.pearlMult,
     pearlRadiusMult: bob.pearlRadiusMult,
     hazardRadiusMult: bob.hazardRadiusMult,
     shieldBonus: bob.shieldBonus,
-    junkPearlMult: bob.junkPearlMult
+    junkPearlMult: bob.junkPearlMult,
+    tugCooldownMult: craft.tugCooldownMult,
+    poolBonus: craft.poolBonus
   };
 }
 
@@ -341,7 +347,9 @@ export const DEFAULT_DIVE_MODIFIERS: DiveModifiers = {
   pearlRadiusMult: 1,
   hazardRadiusMult: 1,
   shieldBonus: 0,
-  junkPearlMult: 1
+  junkPearlMult: 1,
+  tugCooldownMult: 1,
+  poolBonus: 0
 };
 
 // ===========================================================================
@@ -482,6 +490,30 @@ export const RARE_SPECIES: FishSpecies[] = [
     xpValue: 2200,
     fleeStrength: 0.86,
     note: 'A crown of lights on a mythic anglerfish. Sightings are once-in-a-lifetime.',
+    namedRare: true
+  },
+  {
+    id: 'choir_regent',
+    name: 'The Choir Regent',
+    zone: 'cathedral',
+    rarity: 'mythic',
+    shape: 'dragon',
+    pattern: 'gold_rim',
+    bodyColor: '#7a3cd8',
+    bellyColor: '#ffe6fb',
+    finColor: '#ff8fd0',
+    patternColor: '#ffe27a',
+    eyeColor: '#fff6c2',
+    glowColor: '#ffc2f4',
+    baseSize: 80,
+    speed: 0.8,
+    depthPref: [0.35, 0.98],
+    diveDepthMin: 0.45,
+    pearlRate: 210,
+    sellValue: 3800,
+    xpValue: 3200,
+    fleeStrength: 0.88,
+    note: 'A crowned serpent said to conduct the coral choir. Few ever hear it sing twice.',
     namedRare: true
   }
 ];

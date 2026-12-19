@@ -71,6 +71,15 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     check: (save) => save.skillRank >= 3
   },
   {
+    id: 'master_rank',
+    name: 'Grand Master Angler',
+    description: 'Train the Master rank at the Dock Trainer (skill cap 375).',
+    rewardText: '+350 pearls · Title: Grand Master Angler',
+    pearls: 350,
+    title: 'Grand Master Angler',
+    check: (save) => save.skillRank >= 4
+  },
+  {
     id: 'old_salt',
     name: 'Old Salt',
     description: `Reach Angler Skill ${MAX_ANGLER_SKILL}.`,
@@ -83,6 +92,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   zoneAchievement('kelp', 'zone_kelp', 'Kelp Forest Scholar', 80),
   zoneAchievement('shipwreck', 'zone_shipwreck', 'Sunken Ship Scholar', 160),
   zoneAchievement('trench', 'zone_trench', 'Deep Trench Scholar', 320),
+  zoneAchievement('cathedral', 'zone_cathedral', 'Coral Cathedral Scholar', 500),
   {
     id: 'mythic_hunter',
     name: 'Mythic Hunter',
@@ -134,6 +144,23 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     unlockBobber: 'champion',
     title: 'Derby Champion',
     check: (save) => save.derby.rewardTier >= 3
+  },
+  {
+    id: 'leviathan_slayer',
+    name: 'Leviathan Slayer',
+    description: 'Land any leviathan.',
+    rewardText: '+200 pearls · Title: Leviathan Slayer',
+    pearls: 200,
+    title: 'Leviathan Slayer',
+    check: (save) => Object.values(save.leviathansDefeated ?? {}).some((n) => n > 0)
+  },
+  {
+    id: 'endless_diver',
+    name: 'Endless Diver',
+    description: 'Score 300 or more in an Endless Deep Dive.',
+    rewardText: '+100 pearls',
+    pearls: 100,
+    check: (save) => (save.endlessBest ?? 0) >= 300
   },
   {
     id: 'master_angler',

@@ -12,17 +12,21 @@ const cases: Case[] = [
   { id: 'journeyman', pass: (s) => (s.skillRank = 1) },
   { id: 'expert_angler', pass: (s) => (s.skillRank = 2) },
   { id: 'artisan_angler', pass: (s) => (s.skillRank = 3) },
-  { id: 'old_salt', pass: (s) => (s.anglerSkill = 300) },
+  { id: 'master_rank', pass: (s) => (s.skillRank = 4) },
+  { id: 'old_salt', pass: (s) => (s.anglerSkill = 375) },
   { id: 'zone_shallow', pass: (s) => discoverAll(s, 'shallow') },
   { id: 'zone_kelp', pass: (s) => discoverAll(s, 'kelp') },
   { id: 'zone_shipwreck', pass: (s) => discoverAll(s, 'shipwreck') },
   { id: 'zone_trench', pass: (s) => discoverAll(s, 'trench') },
+  { id: 'zone_cathedral', pass: (s) => discoverAll(s, 'cathedral') },
   { id: 'mythic_hunter', pass: (s) => (s.stats.mythicsLanded = 1) },
   { id: 'pearl_diver', pass: (s) => (s.stats.divePearls = 250) },
   { id: 'junk_hoarder', pass: (s) => JUNK_ITEMS.forEach((j) => (s.junkCaught[j.id] = 1)) },
   { id: 'named_rare_hunter', pass: (s) => (s.namedRares['old_barnaby'] = { count: 1, firstAt: 1 }) },
   { id: 'one_that_got_away', pass: (s) => (s.stats.snapsWithMythic = 1) },
   { id: 'derby_champion', pass: (s) => (s.derby.rewardTier = 3) },
+  { id: 'leviathan_slayer', pass: (s) => (s.leviathansDefeated['leviathan_kelp'] = 1) },
+  { id: 'endless_diver', pass: (s) => (s.endlessBest = 300) },
   { id: 'master_angler', pass: (s) => discoverAll(s) }
 ];
 
