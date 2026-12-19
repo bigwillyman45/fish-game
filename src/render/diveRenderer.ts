@@ -842,6 +842,8 @@ export class DiveScene {
     this.shakeTimer = 0.42;
     this.flashAlpha = 0.6;
     audio.playLineSnap();
+    // The fight is over: stop the telegraph banner and boss bar.
+    if (this.boss && isBossActive(this.boss)) this.boss.phase = 'escaped';
 
     this.spawnBurst(this.hookX, this.hookY, '#ff8599', 16);
     this.spawnText(this.hookX, this.hookY - 22, 'LINE SNAPPED!', '#ff96a8');

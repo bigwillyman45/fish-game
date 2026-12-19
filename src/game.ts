@@ -337,7 +337,14 @@ export class TideglassGame {
     this.canvas.addEventListener('pointercancel', endPointer);
 
     window.addEventListener('keydown', (e) => {
-      if (this.mode === 'dive') this.dive.handleKeyDown(e.key);
+      if (this.mode === 'dive') {
+        if (e.key === ' ') {
+          // Space is Tug/parry: stop it from also "clicking" a focused HUD button or scrolling.
+          e.preventDefault();
+          if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+        }
+        this.dive.handleKeyDown(e.key);
+      }
     });
     window.addEventListener('keyup', (e) => {
       if (this.mode === 'dive') this.dive.handleKeyUp(e.key);
@@ -490,7 +497,7 @@ export class TideglassGame {
     this.save.stamina -= 1;
     if (wasFull) this.save.lastStaminaRegenAt = Date.now();
     const forceBoss = !endless && this.forceBossNextCast;
-    this.forceBossNextCast = false;
+    if (!endless) this.forceBossNextCast = false;
     this.dirtySave = true;
     this.activeSheet = null;
     this.selectedFish = null;

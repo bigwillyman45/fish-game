@@ -263,6 +263,8 @@ export interface DiveResult {
   bossId?: string;
   endless?: boolean;
   endlessScore?: number;
+  /** Set by the game when this endless score beat the previous best. */
+  endlessNewRecord?: boolean;
 }
 
 export type GameMode = 'aquarium' | 'dive';

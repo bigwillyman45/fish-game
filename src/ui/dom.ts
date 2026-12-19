@@ -1001,7 +1001,7 @@ export class GameUI {
     if (result.endless) {
       lines.push(
         `<div class="endless-score">Endless score <strong>${result.endlessScore ?? 0}</strong> · Best ${save.endlessBest}${
-          result.endlessScore !== undefined && result.endlessScore >= save.endlessBest && save.endlessBest > 0 ? ' · New record!' : ''
+          result.endlessNewRecord ? ' · New record!' : ''
         }</div>`
       );
     }

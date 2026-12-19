@@ -376,6 +376,7 @@ export function applyEndlessResult(save: SaveState, result: DiveResult): { score
   const score = getEndlessScore(result);
   result.endlessScore = score;
   const newRecord = score > (save.endlessBest ?? 0);
+  result.endlessNewRecord = newRecord;
   if (newRecord) save.endlessBest = score;
   return { score, newRecord };
 }
