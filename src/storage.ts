@@ -1,17 +1,57 @@
+import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
-  SPECIES_MAP,
   DECOR_ITEMS,
+  DECOR_MAP,
+  HUNGRY_THRESHOLD,
+  MAX_BAIT_STOCK,
+  MAX_FOOD_STOCK,
   MAX_PLAYER_LEVEL,
+  SPECIES_MAP,
+  THEME_MAP,
+  UPGRADES,
+  ZONE_MAP,
+  getBondPearlMultiplier,
+  getCollectionPearlMultiplier,
   getDecorPearlMultiplier,
   getMaxStamina,
   getPlayerLevelPearlBonus,
   getXpForNextLevel
 } from './data/catalog';
-import { createDailyState, createDerbyState, emptyLureInventory } from './data/fishing';
-import type { FishInstance, SaveState } from './types';
+import {
+  BOBBER_MAP,
+  DAILY_QUEST_MAP,
+  JUNK_MAP,
+  LURE_MAP,
+  RARE_MAP,
+  clampSkill,
+  createDailyState,
+  createDerbyState,
+  emptyLureInventory,
+  ensureDerbyWeek,
+  getDateKey,
+  getRankForSkill,
+  getWeekKey
+} from './data/fishing';
+import type {
+  BobberId,
+  DailyState,
+  DerbyState,
+  DiscoveryEntry,
+  FishInstance,
+  LureId,
+  SaveState,
+  SaveStats,
+  UpgradeId,
+  ZoneId
+} from './types';
 
-const SAVE_KEY = 'tideglass_save_v3';
-const SAVE_VERSION = 4;
+export const SAVE_KEY = 'tideglass_save_v3';
+export const SAVE_VERSION = 4;
+export const BACKUP_KEY_PREFIX = 'tideglass_save_v3_backup_';
+export const MAX_NICKNAME_LENGTH = 16;
+
+/** Offline hunger drain per capped minute away (max 240 min -> -48). */
+export const OFFLINE_HUNGER_DRAIN_PER_MIN = 0.2;
 
 let uidCounter = 1;
 export function createUid(prefix = 'fish'): string {
@@ -37,7 +77,7 @@ export function createDefaultSave(): SaveState {
   const now = Date.now();
   // Classic WoW Level 1 Gutter Start: 1 tiny common fish, scarce worms/food/stamina, barely any pearls!
   const starter1 = createFishInstance('tangerine_clown', 0.92);
-  starter1.hunger = 65;
+  starter1.hunger = 90;
   const starterDecor = DECOR_ITEMS.filter((d) => d.cost === 0).map((d) => d.id);
 
   return {
@@ -126,65 +166,319 @@ export function calculateTankPearlRate(save: SaveState): number {
     const sp = SPECIES_MAP[fish.speciesId];
     if (sp) {
       // Hungry fish (<35) produce only 25% of their pearls!
-      const hungerMult = fish.hunger >= 35 ? 1 : 0.25;
-      base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult;
+      const hungerMult = fish.hunger >= HUNGRY_THRESHOLD ? 1 : 0.25;
+      base += sp.pearlRate * (0.85 + 0.22 * fish.sizeFactor) * hungerMult * getBondPearlMultiplier(fish);
     }
   }
   const decorMult = getDecorPearlMultiplier(save.activeDecor);
   const lvlMult = getPlayerLevelPearlBonus(save.level);
-  return Math.round(base * decorMult * lvlMult * 10) / 10;
+  const collectionMult = getCollectionPearlMultiplier(save.discoveries);
+  return Math.round(base * decorMult * lvlMult * collectionMult * 10) / 10;
 }
 
-export function loadSave(): { state: SaveState; offlinePearls: number; offlineMinutes: number } {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) {
-      return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0 };
-    }
-    const parsed = JSON.parse(raw) as Partial<SaveState>;
-    const defaults = createDefaultSave();
+// ---------------------------------------------------------------------------
+// Migration / validation
+// ---------------------------------------------------------------------------
 
-    const merged: SaveState = {
-      ...defaults,
-      ...parsed,
-      version: SAVE_VERSION,
-      upgrades: { ...defaults.upgrades, ...(parsed.upgrades ?? {}) },
-      discoveries: parsed.discoveries ?? defaults.discoveries,
-      tankFish: Array.isArray(parsed.tankFish) ? parsed.tankFish : defaults.tankFish,
-      storedFish: Array.isArray(parsed.storedFish) ? parsed.storedFish : [],
-      ownedDecor: Array.isArray(parsed.ownedDecor) ? parsed.ownedDecor : defaults.ownedDecor,
-      activeDecor: Array.isArray(parsed.activeDecor) ? parsed.activeDecor : defaults.activeDecor,
-      ownedThemes: Array.isArray(parsed.ownedThemes) ? parsed.ownedThemes : defaults.ownedThemes,
-      unlockedZones: Array.isArray(parsed.unlockedZones)
-        ? parsed.unlockedZones
-        : defaults.unlockedZones
+type Obj = Record<string, unknown>;
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function num(v: unknown, fallback: number, min = -Infinity, max = Infinity): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function int(v: unknown, fallback: number, min = -Infinity, max = Infinity): number {
+  return Math.round(num(v, fallback, min, max));
+}
+
+function idList(v: unknown, valid: (id: string) => boolean): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const id of v) {
+    if (typeof id === 'string' && valid(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+function sanitizeFish(list: unknown, now: number, seen: Set<string>): FishInstance[] {
+  if (!Array.isArray(list)) return [];
+  const out: FishInstance[] = [];
+  for (const raw of list) {
+    if (!isObj(raw)) continue;
+    const speciesId = raw.speciesId;
+    if (typeof speciesId !== 'string' || !SPECIES_MAP[speciesId]) continue;
+    let uid = typeof raw.uid === 'string' && raw.uid ? raw.uid : createUid('f');
+    if (seen.has(uid)) uid = createUid('f');
+    seen.add(uid);
+    const fish: FishInstance = {
+      uid,
+      speciesId,
+      sizeFactor: num(raw.sizeFactor, 1, 0.5, 1.6),
+      caughtAt: num(raw.caughtAt, now, 0),
+      hunger: num(raw.hunger, 60, 0, 100),
+      xp: Math.max(0, Math.round(num(raw.xp, 0, 0)))
     };
-
-    merged.tankFish = merged.tankFish
-      .filter((f) => !!SPECIES_MAP[f.speciesId])
-      .map((f) => ({ ...f, hunger: typeof f.hunger === 'number' ? f.hunger : 60 }));
-    merged.storedFish = merged.storedFish
-      .filter((f) => !!SPECIES_MAP[f.speciesId])
-      .map((f) => ({ ...f, hunger: typeof f.hunger === 'number' ? f.hunger : 60 }));
-
-    const now = Date.now();
-    const elapsedMs = Math.max(0, now - (merged.lastSavedAt || now));
-    const cappedMinutes = Math.min(240, elapsedMs / 60000);
-    let offlinePearls = 0;
-    if (cappedMinutes >= 3) {
-      const rate = calculateTankPearlRate(merged);
-      offlinePearls = Math.floor(rate * cappedMinutes * 0.45);
-      // Slight hunger drain while away
-      for (const f of merged.tankFish) {
-        f.hunger = Math.max(12, f.hunger - Math.floor(cappedMinutes * 0.6));
-      }
+    if (typeof raw.nickname === 'string') {
+      const nick = raw.nickname.trim().slice(0, MAX_NICKNAME_LENGTH);
+      if (nick) fish.nickname = nick;
     }
+    out.push(fish);
+  }
+  return out;
+}
 
-    merged.lastSavedAt = now;
-    return { state: merged, offlinePearls, offlineMinutes: Math.floor(cappedMinutes) };
+function sanitizeDiscoveries(v: unknown, now: number): Record<string, DiscoveryEntry> {
+  const out: Record<string, DiscoveryEntry> = {};
+  if (!isObj(v)) return out;
+  for (const [id, raw] of Object.entries(v)) {
+    if (!SPECIES_MAP[id] || !isObj(raw)) continue;
+    out[id] = {
+      count: int(raw.count, 1, 1),
+      bestSize: num(raw.bestSize, 1, 0.5, 1.6),
+      firstCaughtAt: num(raw.firstCaughtAt, now, 0)
+    };
+  }
+  return out;
+}
+
+function sanitizeCountMap(v: unknown, valid: (id: string) => boolean): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isObj(v)) return out;
+  for (const [id, n] of Object.entries(v)) {
+    if (!valid(id)) continue;
+    const c = int(n, 0, 0);
+    if (c > 0) out[id] = c;
+  }
+  return out;
+}
+
+function sanitizeDaily(v: unknown, now: number): DailyState {
+  if (
+    isObj(v) &&
+    typeof v.dateKey === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(v.dateKey) &&
+    typeof v.questId === 'string' &&
+    DAILY_QUEST_MAP[v.questId as keyof typeof DAILY_QUEST_MAP]
+  ) {
+    return {
+      dateKey: v.dateKey,
+      questId: v.questId as DailyState['questId'],
+      progress: int(v.progress, 0, 0),
+      claimed: v.claimed === true
+    };
+  }
+  return createDailyState(getDateKey(new Date(now)));
+}
+
+function sanitizeDerby(v: unknown, now: number): DerbyState {
+  const weekKey = getWeekKey(new Date(now));
+  if (!isObj(v) || typeof v.weekKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.weekKey)) {
+    return createDerbyState(weekKey, isObj(v) ? int(v.bestScore, 0, 0) : 0);
+  }
+  const sane: DerbyState = {
+    weekKey: v.weekKey,
+    active: v.active === true,
+    castsUsed: int(v.castsUsed, 0, 0),
+    score: int(v.score, 0, 0),
+    bestScore: int(v.bestScore, 0, 0),
+    rewardTier: int(v.rewardTier, 0, 0, 3),
+    rewarded: v.rewarded === true
+  };
+  return ensureDerbyWeek(sane, weekKey);
+}
+
+/** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
+export function seedSkillFromZones(zones: ZoneId[]): number {
+  if (zones.includes('trench')) return 226;
+  if (zones.includes('shipwreck')) return 151;
+  if (zones.includes('kelp')) return 76;
+  return 1;
+}
+
+/** Pure: turn any parsed payload into a valid, current-version SaveState. Throws on non-objects. */
+export function migrateSave(parsed: unknown, now: number = Date.now()): SaveState {
+  if (!isObj(parsed)) throw new Error('Save payload is not an object');
+  const defaults = createDefaultSave();
+  const p = parsed;
+
+  const seen = new Set<string>();
+  let tankFish = sanitizeFish(p.tankFish, now, seen);
+  const storedFish = sanitizeFish(p.storedFish, now, seen);
+  if (tankFish.length === 0 && storedFish.length === 0) tankFish = defaults.tankFish;
+
+  const upgradesIn = isObj(p.upgrades) ? p.upgrades : {};
+  const upgrades = { ...defaults.upgrades };
+  for (const def of UPGRADES) {
+    upgrades[def.id as UpgradeId] = int(upgradesIn[def.id], 0, 0, def.maxLevel);
+  }
+
+  const unlockedZones = idList(p.unlockedZones, (id) => !!ZONE_MAP[id as ZoneId]) as ZoneId[];
+  if (!unlockedZones.includes('shallow')) unlockedZones.unshift('shallow');
+
+  const ownedDecor = Array.isArray(p.ownedDecor) ? idList(p.ownedDecor, (id) => !!DECOR_MAP[id]) : defaults.ownedDecor;
+  const activeDecor = (Array.isArray(p.activeDecor)
+    ? idList(p.activeDecor, (id) => !!DECOR_MAP[id])
+    : defaults.activeDecor
+  ).filter((id) => ownedDecor.includes(id));
+
+  const ownedThemes = idList(p.ownedThemes, (id) => !!THEME_MAP[id]);
+  if (!ownedThemes.includes('lagoon')) ownedThemes.unshift('lagoon');
+  const activeTheme =
+    typeof p.activeTheme === 'string' && ownedThemes.includes(p.activeTheme) ? p.activeTheme : 'lagoon';
+
+  // Angler skill: seed from unlocked zones when absent/invalid.
+  const hasSkill = typeof p.anglerSkill === 'number' && Number.isFinite(p.anglerSkill) && p.anglerSkill >= 1;
+  const anglerSkill = hasSkill ? clampSkill(p.anglerSkill as number) : seedSkillFromZones(unlockedZones);
+  const storedRank = typeof p.skillRank === 'number' && Number.isFinite(p.skillRank) ? Math.floor(p.skillRank) : 0;
+  const skillRank = Math.max(Math.max(0, Math.min(3, storedRank)), getRankForSkill(anglerSkill));
+
+  // Lures
+  const lureCounts = sanitizeCountMap(p.lures, (id) => !!LURE_MAP[id as LureId]);
+  const lures = emptyLureInventory();
+  for (const id of Object.keys(lures) as LureId[]) lures[id] = lureCounts[id] ?? 0;
+  const selectedLure =
+    typeof p.selectedLure === 'string' && LURE_MAP[p.selectedLure as LureId] && lures[p.selectedLure as LureId] > 0
+      ? (p.selectedLure as LureId)
+      : null;
+
+  // Bobbers
+  const ownedBobbers = idList(p.ownedBobbers, (id) => !!BOBBER_MAP[id as BobberId]) as BobberId[];
+  if (!ownedBobbers.includes('plain')) ownedBobbers.unshift('plain');
+  const equippedBobber =
+    typeof p.equippedBobber === 'string' && ownedBobbers.includes(p.equippedBobber as BobberId)
+      ? (p.equippedBobber as BobberId)
+      : 'plain';
+
+  // Named rares, junk, achievements
+  const namedRares: SaveState['namedRares'] = {};
+  if (isObj(p.namedRares)) {
+    for (const [id, raw] of Object.entries(p.namedRares)) {
+      if (!RARE_MAP[id] || !isObj(raw)) continue;
+      namedRares[id] = { count: int(raw.count, 1, 1), firstAt: num(raw.firstAt, now, 0) };
+    }
+  }
+  const junkCaught = sanitizeCountMap(p.junkCaught, (id) => !!JUNK_MAP[id]);
+  const achievements: Record<string, number> = {};
+  if (isObj(p.achievements)) {
+    for (const [id, ts] of Object.entries(p.achievements)) {
+      if (ACHIEVEMENT_MAP[id]) achievements[id] = num(ts, now, 0);
+    }
+  }
+  const equippedTitle =
+    typeof p.equippedTitle === 'string' && TITLE_MAP[p.equippedTitle] && achievements[p.equippedTitle]
+      ? p.equippedTitle
+      : null;
+
+  const statsIn = isObj(p.stats) ? p.stats : {};
+  const stats: SaveStats = {
+    fishLanded: int(statsIn.fishLanded, 0, 0),
+    junkLanded: int(statsIn.junkLanded, 0, 0),
+    divePearls: int(statsIn.divePearls, 0, 0),
+    mythicsLanded: int(statsIn.mythicsLanded, 0, 0),
+    snapsWithMythic: int(statsIn.snapsWithMythic, 0, 0)
+  };
+
+  const pearls = Math.floor(num(p.pearls, defaults.pearls, 0));
+
+  return {
+    version: SAVE_VERSION,
+    pearls,
+    totalPearlsEarned: Math.max(pearls, Math.floor(num(p.totalPearlsEarned, pearls, 0))),
+    level: int(p.level, 1, 1, MAX_PLAYER_LEVEL),
+    xp: Math.max(0, Math.round(num(p.xp, 0, 0))),
+    bait: int(p.bait, defaults.bait, 0, MAX_BAIT_STOCK),
+    food: int(p.food, defaults.food, 0, MAX_FOOD_STOCK),
+    stamina: int(p.stamina, defaults.stamina, 0, getMaxStamina(upgrades.stamina)),
+    lastStaminaRegenAt: num(p.lastStaminaRegenAt, now, 0),
+    lastForageAt: num(p.lastForageAt, 0, 0),
+    tankFish,
+    storedFish,
+    ownedDecor,
+    activeDecor,
+    ownedThemes,
+    activeTheme,
+    unlockedZones,
+    discoveries: sanitizeDiscoveries(p.discoveries, now),
+    upgrades,
+    divesCompleted: int(p.divesCompleted, 0, 0),
+    divesLost: int(p.divesLost, 0, 0),
+    muted: p.muted === true,
+    lastSavedAt: num(p.lastSavedAt, now, 0),
+    anglerSkill,
+    skillRank,
+    lures,
+    selectedLure,
+    ownedBobbers,
+    equippedBobber,
+    namedRares,
+    junkCaught,
+    achievements,
+    equippedTitle,
+    stats,
+    daily: sanitizeDaily(p.daily, now),
+    derby: sanitizeDerby(p.derby, now)
+  };
+}
+
+export interface LoadResult {
+  state: SaveState;
+  offlinePearls: number;
+  offlineMinutes: number;
+  /** Set when the stored save could not be read and was copied to a backup key. */
+  backupKey?: string;
+}
+
+function backupRaw(raw: string): string | undefined {
+  const key = `${BACKUP_KEY_PREFIX}${Date.now()}`;
+  try {
+    localStorage.setItem(key, raw);
+    return key;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadSave(): LoadResult {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(SAVE_KEY);
   } catch {
     return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0 };
   }
+  if (!raw) {
+    return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0 };
+  }
+
+  let merged: SaveState;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isObj(parsed)) throw new Error('Save payload is not an object');
+    merged = migrateSave(parsed, Date.now());
+  } catch {
+    const backupKey = backupRaw(raw);
+    return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0, backupKey };
+  }
+
+  const now = Date.now();
+  const elapsedMs = Math.max(0, now - (merged.lastSavedAt || now));
+  const cappedMinutes = Math.min(240, elapsedMs / 60000);
+  let offlinePearls = 0;
+  if (cappedMinutes >= 3) {
+    const rate = calculateTankPearlRate(merged);
+    offlinePearls = Math.floor(rate * cappedMinutes * 0.45);
+    // Gentle hunger drain while away (max -48)
+    const drain = Math.min(48, cappedMinutes * OFFLINE_HUNGER_DRAIN_PER_MIN);
+    for (const f of merged.tankFish) {
+      f.hunger = Math.round(Math.max(Math.min(f.hunger, 12), f.hunger - drain) * 10) / 10;
+    }
+  }
+
+  merged.lastSavedAt = now;
+  return { state: merged, offlinePearls, offlineMinutes: Math.floor(cappedMinutes) };
 }
 
 export function persistSave(state: SaveState): void {

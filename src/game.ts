@@ -1,7 +1,9 @@
 import { audio } from './audio';
+import { getEquippedTitleName, isTitleUnlocked } from './data/achievements';
 import {
   DECOR_MAP,
   FORAGE_COOLDOWN_SECONDS,
+  HUNGRY_THRESHOLD,
   MAX_BAIT_STOCK,
   MAX_FOOD_STOCK,
   SPECIES,
@@ -10,7 +12,9 @@ import {
   SUPPLY_MAP,
   THEME_MAP,
   UPGRADES,
+  ZONES,
   ZONE_MAP,
+  getBondTier,
   getIronLeaderCharges,
   getMaxLineDepth,
   getMaxStamina,
@@ -19,6 +23,39 @@ import {
   getUpgradeCost,
   getXpForNextLevel
 } from './data/catalog';
+import {
+  BOBBER_MAP,
+  DERBY_CASTS,
+  LURE_MAP,
+  buildDiveModifiers,
+  createDerbyState,
+  getBaseEffectiveSkill,
+  getDailyQuest,
+  getDerbyTierDef,
+  getEquippedLureDef,
+  getSkillCap,
+  getSkillRankDef,
+  getTrainSkillState,
+  getWeekKey
+} from './data/fishing';
+import {
+  DECOR_COOLDOWN_SEC,
+  applyDerbyDive,
+  applySkillUps,
+  canClaimDaily,
+  claimDailyReward,
+  claimDerbyReward,
+  countDiscoveredSpecies,
+  enterDerbyState,
+  getClamPearlValue,
+  getDecorEffect,
+  recordLandedCatches,
+  refreshDaily,
+  refreshDerby,
+  salvageJunk,
+  unlockAchievements,
+  updateDailyProgress
+} from './gameLogic';
 import { AquariumScene } from './render/aquariumRenderer';
 import { DiveScene } from './render/diveRenderer';
 import {
@@ -31,10 +68,14 @@ import {
 } from './storage';
 import type {
   ActiveSheet,
+  BobberId,
+  DecorTapResult,
+  DiveModifiers,
   DiveResult,
   FishInstance,
   GameMode,
   HudSnapshot,
+  LureId,
   SaveState,
   ShopTab,
   SupplyId,
@@ -66,6 +107,9 @@ export class TideglassGame {
   private dirtySave = false;
   private saveTimer = 0;
   private uiTickTimer = 0;
+  private decorCooldowns = new Map<string, number>();
+  private diveMods: DiveModifiers | null = null;
+  private nextToastAt = 0;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, wipeEl: HTMLElement | null) {
     this.canvas = canvas;
@@ -101,13 +145,22 @@ export class TideglassGame {
         return true;
       },
       onFishFed: (fishUid, xpGain) => {
+        if (xpGain <= 0) return;
         const fish = this.save.tankFish.find((f) => f.uid === fishUid);
-        if (fish) fish.xp += xpGain;
+        if (fish) {
+          const before = getBondTier(fish.xp).tier;
+          fish.xp += xpGain;
+          const after = getBondTier(fish.xp);
+          if (after.tier > before) {
+            const label = fish.nickname || SPECIES_MAP[fish.speciesId]?.name || 'Your fish';
+            this.ui.showToast(`${label} is now a ${after.name}!`);
+          }
+        }
         this.grantXp(xpGain);
         this.dirtySave = true;
         this.syncUI();
       },
-      onDecorTapped: () => ({ triggered: false, effect: 'sparkle' })
+      onDecorTapped: (decorId) => this.handleDecorTap(decorId)
     });
 
     this.dive = new DiveScene((result) => this.handleDiveFinished(result));
@@ -135,15 +188,15 @@ export class TideglassGame {
         this.aquarium.collectAllPearls();
       },
       onForage: () => this.forage(),
-      onTrainSkill: () => {},
-      onBuyLure: () => {},
-      onSelectLure: () => {},
-      onEquipBobber: () => {},
-      onClaimDaily: () => {},
-      onEnterDerby: () => {},
-      onClaimDerby: () => {},
-      onEquipTitle: () => {},
-      onRenameFish: () => {},
+      onTrainSkill: () => this.trainSkill(),
+      onBuyLure: (id) => this.buyLure(id),
+      onSelectLure: (id) => this.selectLure(id),
+      onEquipBobber: (id) => this.equipBobber(id),
+      onClaimDaily: () => this.claimDaily(),
+      onEnterDerby: () => this.enterDerby(),
+      onClaimDerby: () => this.claimDerby(),
+      onEquipTitle: (id) => this.equipTitle(id),
+      onRenameFish: (uid, name) => this.renameFish(uid, name),
       onOpenSheet: (sheet) => {
         audio.unlock();
         audio.playTap();
@@ -189,10 +242,17 @@ export class TideglassGame {
       }
     });
 
+    this.refreshTimedStates();
+    this.checkAchievements(true);
     this.handleResize();
     this.aquarium.syncFish(this.save);
     this.bindEvents();
+    this.installDebugPanel();
     this.syncUI();
+
+    if (loaded.backupKey) {
+      this.ui.showToast('Your save could not be read. A backup copy was kept and a fresh tank was started.');
+    }
 
     if (loaded.offlinePearls > 0) {
       this.save.pearls += loaded.offlinePearls;
@@ -380,6 +440,13 @@ export class TideglassGame {
       return;
     }
     audio.unlock();
+    const mods = buildDiveModifiers(this.save);
+    this.diveMods = mods;
+    const lure = getEquippedLureDef(this.save);
+    if (lure) {
+      this.save.lures[lure.id] = Math.max(0, (this.save.lures[lure.id] ?? 0) - 1);
+      if (this.save.lures[lure.id] <= 0) this.save.selectedLure = null;
+    }
     const maxStamina = getMaxStamina(this.save.upgrades.stamina);
     const wasFull = this.save.stamina >= maxStamina;
     this.save.bait -= 1;
@@ -392,7 +459,7 @@ export class TideglassGame {
     this.transitionWithWipe(() => {
       this.mode = 'dive';
       this.dive.resize(this.width, this.height);
-      this.dive.start(zoneId, this.save);
+      this.dive.start(zoneId, this.save, mods);
       this.syncUI();
     });
   }
@@ -405,26 +472,35 @@ export class TideglassGame {
     result.leveledUpTo = xp.leveledUpTo ?? undefined;
     if (xp.leveledUpTo) audio.playLevelUp();
 
+    const now = Date.now();
+    this.refreshTimedStates();
+    const messages: string[] = [];
+
+    // Junk salvage is kept even when the line snapped.
+    const junk = salvageJunk(this.save, result.junkCatches, this.diveMods?.junkPearlMult ?? 1);
+    if (junk.count > 0) messages.push(`Salvaged ${junk.count} junk +${junk.pearls} pearls`);
+    this.diveMods = null;
+
     if (!result.snapped) {
       const totalPearls = result.pearlsCollected + result.bonusPearls;
       this.save.pearls += totalPearls;
       this.save.totalPearlsEarned += totalPearls;
       this.save.divesCompleted += 1;
+      recordLandedCatches(this.save, result, now);
+
+      const skill = applySkillUps(
+        this.save,
+        result.catches.map((c) => c.speciesId)
+      );
+      if (skill.gained > 0) {
+        messages.push(`Angler Skill +${skill.gained}  (${skill.skill}/${skill.cap})`);
+      }
+      if (skill.atCap && skill.nextRankName && skill.gained > 0) {
+        messages.push(`Skill cap reached (${skill.cap})! Train ${skill.nextRankName} at the Dock Trainer.`);
+      }
 
       const capacity = getTankCapacity(this.save.upgrades.capacity);
       for (const item of result.catches) {
-        const existing = this.save.discoveries[item.speciesId];
-        if (!existing) {
-          this.save.discoveries[item.speciesId] = {
-            count: 1,
-            bestSize: item.sizeFactor,
-            firstCaughtAt: Date.now()
-          };
-        } else {
-          existing.count += 1;
-          existing.bestSize = Math.max(existing.bestSize, item.sizeFactor);
-        }
-
         const inst = createFishInstance(item.speciesId, item.sizeFactor);
         if (this.save.tankFish.length < capacity) {
           this.save.tankFish.push(inst);
@@ -437,7 +513,27 @@ export class TideglassGame {
       }
     } else {
       this.save.divesLost += 1;
+      if (result.snappedWithMythic) this.save.stats.snapsWithMythic += 1;
     }
+
+    if (updateDailyProgress(this.save, result)) messages.push('Dock Daily complete! Claim it in the Angler tab.');
+
+    const derby = applyDerbyDive(this.save, result);
+    if (derby) {
+      if (derby.finished) {
+        const tierDef = getDerbyTierDef(derby.tier);
+        messages.push(
+          tierDef
+            ? `Pearl Derby over! ${tierDef.name} tier (score ${this.save.derby.score}). Claim your reward!`
+            : `Pearl Derby over. Score ${this.save.derby.score}. Aim higher next week!`
+        );
+      } else {
+        messages.push(`Derby cast ${this.save.derby.castsUsed}/${DERBY_CASTS}  +${derby.scored}`);
+      }
+    }
+
+    messages.forEach((m) => this.queueToast(m));
+    this.checkAchievements();
     this.dirtySave = true;
     persistSave(this.save);
 
@@ -456,7 +552,7 @@ export class TideglassGame {
     const zone = ZONE_MAP[zoneId];
     if (!zone || this.save.unlockedZones.includes(zoneId)) return;
     if (this.save.anglerSkill < zone.requiredSkill) return;
-    if (Object.keys(this.save.discoveries).length < zone.requiredSpecies) return;
+    if (countDiscoveredSpecies(this.save.discoveries) < zone.requiredSpecies) return;
     if (this.save.pearls < zone.unlockCost) return;
 
     this.save.pearls -= zone.unlockCost;
@@ -579,9 +675,253 @@ export class TideglassGame {
     this.pendingPearls = 0;
     this.dirtySave = false;
     this.uiTickTimer = 0;
+    this.decorCooldowns.clear();
+    this.diveMods = null;
     this.aquarium.syncFish(this.save);
     this.ui.showToast('Fresh tank started!');
     this.syncUI();
+  }
+
+  // -------------------------------------------------------------------------
+  // Angler progression actions
+  // -------------------------------------------------------------------------
+
+  /** Queue a toast so several in a row (dive summary, achievements) each get read. */
+  private queueToast(message: string): void {
+    const now = Date.now();
+    const at = Math.max(now, this.nextToastAt);
+    this.nextToastAt = at + 1900;
+    const delay = at - now;
+    if (delay <= 0) this.ui.showToast(message);
+    else window.setTimeout(() => this.ui.showToast(message), delay);
+  }
+
+  private refreshTimedStates(): void {
+    const dailyChanged = refreshDaily(this.save);
+    const derbyChanged = refreshDerby(this.save, getWeekKey());
+    if (dailyChanged || derbyChanged) this.dirtySave = true;
+  }
+
+  private checkAchievements(silent = false): void {
+    const unlocked = unlockAchievements(this.save);
+    if (unlocked.length === 0) return;
+    this.dirtySave = true;
+    if (silent) return;
+    audio.playPearl(3);
+    for (const a of unlocked) {
+      let msg = `Achievement: ${a.name}!`;
+      if (a.pearls) msg += ` +${a.pearls} pearls`;
+      if (a.unlockBobber) msg += ` Unlocked ${BOBBER_MAP[a.unlockBobber].name}.`;
+      if (a.title) msg += ` Title: ${a.title}`;
+      this.queueToast(msg);
+    }
+  }
+
+  private trainSkill(): void {
+    audio.unlock();
+    const st = getTrainSkillState(this.save);
+    if (!st.canTrain || !st.next) {
+      audio.playEmpty();
+      if (st.reason) this.ui.showToast(st.reason);
+      return;
+    }
+    this.save.pearls -= st.next.cost;
+    this.save.skillRank = st.next.rank;
+    audio.playPurchase();
+    this.ui.showToast(`You learned ${st.next.name} Angling!`);
+    this.checkAchievements();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private buyLure(id: LureId): void {
+    const def = LURE_MAP[id];
+    if (!def) return;
+    if (this.save.skillRank < def.requiredRank) {
+      this.ui.showToast(`Requires ${getSkillRankDef(def.requiredRank).name} rank`);
+      return;
+    }
+    if (this.save.pearls < def.cost) return;
+    this.save.pearls -= def.cost;
+    this.save.lures[id] = (this.save.lures[id] ?? 0) + 1;
+    audio.playPurchase();
+    this.ui.showToast(`${def.name} added!`);
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private selectLure(id: LureId | null): void {
+    audio.playTap();
+    if (id === null || id === this.save.selectedLure) {
+      this.save.selectedLure = null;
+    } else {
+      const def = LURE_MAP[id];
+      if (!def || (this.save.lures[id] ?? 0) <= 0 || this.save.skillRank < def.requiredRank) return;
+      this.save.selectedLure = id;
+    }
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private equipBobber(id: BobberId): void {
+    if (!BOBBER_MAP[id] || !this.save.ownedBobbers.includes(id)) return;
+    this.save.equippedBobber = id;
+    audio.playTap();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private equipTitle(id: string | null): void {
+    if (id !== null && !isTitleUnlocked(this.save, id)) return;
+    this.save.equippedTitle = id;
+    audio.playTap();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private claimDaily(): void {
+    if (!claimDailyReward(this.save)) return;
+    audio.playPurchase();
+    this.ui.showToast('Dock Daily reward claimed!');
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private enterDerby(): void {
+    this.refreshTimedStates();
+    if (!enterDerbyState(this.save)) {
+      this.ui.showToast('You already entered this week\'s Pearl Derby.');
+      return;
+    }
+    audio.playPurchase();
+    this.ui.showToast(`Pearl Derby entered! ${DERBY_CASTS} casts to score big.`);
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private claimDerby(): void {
+    if (!claimDerbyReward(this.save)) return;
+    audio.playPurchase();
+    this.ui.showToast('Derby reward claimed!');
+    this.checkAchievements();
+    this.dirtySave = true;
+    persistSave(this.save);
+    this.syncUI();
+  }
+
+  private renameFish(uid: string, nickname: string): void {
+    const fish =
+      this.save.tankFish.find((f) => f.uid === uid) ?? this.save.storedFish.find((f) => f.uid === uid);
+    if (!fish) return;
+    const name = nickname.trim().slice(0, 16);
+    if (name) fish.nickname = name;
+    else delete fish.nickname;
+    audio.playTap();
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private handleDecorTap(decorId: string): DecorTapResult {
+    const def = DECOR_MAP[decorId];
+    const effect = def ? getDecorEffect(def.kind) : 'sparkle';
+    if (!def) return { triggered: false, effect };
+    const now = Date.now();
+    const readyAt = this.decorCooldowns.get(decorId) ?? 0;
+    if (now < readyAt) {
+      const secs = Math.ceil((readyAt - now) / 1000);
+      const message = `${def.name} is resting (${secs}s)`;
+      this.ui.showToast(message);
+      return { triggered: false, effect, message };
+    }
+    this.decorCooldowns.set(decorId, now + DECOR_COOLDOWN_SEC[effect] * 1000);
+    const result: DecorTapResult = { triggered: true, effect };
+    if (effect === 'pearl') {
+      result.pearlValue = getClamPearlValue(calculateTankPearlRate(this.save));
+    } else if (effect === 'bloom') {
+      for (const f of this.save.tankFish) f.hunger = Math.min(100, f.hunger + 5);
+      this.dirtySave = true;
+    }
+    this.syncUI();
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Debug panel (?debug=1 only)
+  // -------------------------------------------------------------------------
+
+  private installDebugPanel(): void {
+    let enabled = false;
+    try {
+      enabled = new URLSearchParams(window.location.search).get('debug') === '1';
+    } catch {
+      enabled = false;
+    }
+    if (!enabled || document.getElementById('debug-panel')) return;
+
+    const panel = document.createElement('div');
+    panel.id = 'debug-panel';
+    panel.style.cssText =
+      'position:fixed;left:8px;bottom:8px;z-index:99999;display:flex;flex-direction:column;gap:4px;' +
+      'padding:8px;background:rgba(10,20,34,0.88);border:1px solid #5fd0e0;border-radius:10px;' +
+      'font:12px sans-serif;color:#dff;max-width:200px;';
+    const title = document.createElement('div');
+    title.textContent = 'DEBUG';
+    title.style.cssText = 'font-weight:700;letter-spacing:1px;opacity:0.8;';
+    panel.appendChild(title);
+
+    const add = (label: string, fn: () => string): void => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.cssText =
+        'padding:5px 8px;border-radius:6px;border:1px solid #3a7f90;background:#14465a;color:#fff;' +
+        'font:12px sans-serif;cursor:pointer;text-align:left;';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const msg = fn();
+        this.dirtySave = true;
+        persistSave(this.save);
+        this.syncUI();
+        this.ui.showToast(msg);
+      });
+      panel.appendChild(btn);
+    };
+
+    add('+100 Pearls', () => {
+      this.save.pearls += 100;
+      this.save.totalPearlsEarned += 100;
+      return '+100 pearls';
+    });
+    add('+100 XP', () => {
+      this.grantXp(100);
+      return '+100 XP';
+    });
+    add('Skill +25', () => {
+      const cap = getSkillCap(this.save.skillRank);
+      this.save.anglerSkill = Math.min(cap, this.save.anglerSkill + 25);
+      this.checkAchievements();
+      return `Skill ${this.save.anglerSkill}/${cap}`;
+    });
+    add('Refill Supplies', () => {
+      this.save.bait = MAX_BAIT_STOCK;
+      this.save.food = MAX_FOOD_STOCK;
+      this.save.stamina = getMaxStamina(this.save.upgrades.stamina);
+      return 'Supplies refilled';
+    });
+    add('Unlock All & Max Gear', () => {
+      this.save.unlockedZones = ZONES.map((z) => z.id);
+      for (const u of UPGRADES) this.save.upgrades[u.id] = u.maxLevel;
+      this.save.stamina = getMaxStamina(this.save.upgrades.stamina);
+      return 'All zones unlocked, gear maxed';
+    });
+    add('Complete Daily + Reset Derby', () => {
+      this.save.daily.progress = getDailyQuest(this.save.daily).target;
+      this.save.derby = createDerbyState(getWeekKey(), this.save.derby.bestScore);
+      return 'Daily complete, derby reset';
+    });
+    document.body.appendChild(panel);
   }
 
   private getHudSnapshot(): HudSnapshot {
@@ -606,8 +946,8 @@ export class TideglassGame {
       forageCooldownSec: this.getForageCooldownSec(now),
       tankCount: this.save.tankFish.length,
       tankCapacity: getTankCapacity(this.save.upgrades.capacity),
-      hungryFishCount: this.save.tankFish.filter((f) => f.hunger < 35).length,
-      discoveredCount: Object.keys(this.save.discoveries).length,
+      hungryFishCount: this.save.tankFish.filter((f) => f.hunger < HUNGRY_THRESHOLD).length,
+      discoveredCount: countDiscoveredSpecies(this.save.discoveries),
       totalSpecies: SPECIES.length,
       muted: this.save.muted,
       pearlRatePerMin: calculateTankPearlRate(this.save),
@@ -623,11 +963,14 @@ export class TideglassGame {
       diveCatches: diveStats.catches,
       diveHookCapacity: diveStats.hookCapacity,
       anglerSkill: this.save.anglerSkill,
-      skillCap: 75,
-      skillRankName: 'Apprentice',
-      effectiveSkill: this.save.anglerSkill,
-      titleName: null,
-      dailyClaimable: false,
+      skillCap: getSkillCap(this.save.skillRank),
+      skillRankName: getSkillRankDef(this.save.skillRank).name,
+      effectiveSkill: getBaseEffectiveSkill(this.save),
+      titleName:
+        this.save.equippedTitle && isTitleUnlocked(this.save, this.save.equippedTitle)
+          ? getEquippedTitleName(this.save.equippedTitle)
+          : null,
+      dailyClaimable: canClaimDaily(this.save),
       derbyActive: this.save.derby.active,
       diveShieldCharges: diveStats.shieldCharges,
       diveShieldMax: diveStats.shieldMax,
@@ -677,6 +1020,7 @@ export class TideglassGame {
     if (this.uiTickTimer >= 0.25) {
       this.uiTickTimer = 0;
       this.processStaminaRegen();
+      this.refreshTimedStates();
       this.syncUI();
     }
 
