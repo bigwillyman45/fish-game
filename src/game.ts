@@ -1,13 +1,23 @@
 import { audio } from './audio';
 import {
   DECOR_MAP,
+  FORAGE_COOLDOWN_SECONDS,
+  MAX_BAIT_STOCK,
+  MAX_FOOD_STOCK,
   SPECIES,
   SPECIES_MAP,
+  STAMINA_REGEN_SECONDS,
+  SUPPLY_MAP,
   THEME_MAP,
+  UPGRADES,
   ZONE_MAP,
+  getIronLeaderCharges,
   getMaxLineDepth,
+  getMaxStamina,
+  getRodRank,
   getTankCapacity,
-  getUpgradeCost
+  getUpgradeCost,
+  getXpForNextLevel
 } from './data/catalog';
 import { AquariumScene } from './render/aquariumRenderer';
 import { DiveScene } from './render/diveRenderer';
@@ -15,6 +25,7 @@ import {
   calculateTankPearlRate,
   clearSave,
   createFishInstance,
+  grantPlayerXp,
   loadSave,
   persistSave
 } from './storage';
@@ -26,6 +37,7 @@ import type {
   HudSnapshot,
   SaveState,
   ShopTab,
+  SupplyId,
   UpgradeId,
   ZoneId
 } from './types';
@@ -53,6 +65,7 @@ export class TideglassGame {
   private lastTime = 0;
   private dirtySave = false;
   private saveTimer = 0;
+  private uiTickTimer = 0;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, wipeEl: HTMLElement | null) {
     this.canvas = canvas;
@@ -79,6 +92,20 @@ export class TideglassGame {
       onPendingChanged: (pending) => {
         this.pendingPearls = pending;
         this.syncUI();
+      },
+      onTryConsumeFood: () => {
+        if (this.save.food <= 0) return false;
+        this.save.food -= 1;
+        this.dirtySave = true;
+        this.syncUI();
+        return true;
+      },
+      onFishFed: (fishUid, xpGain) => {
+        const fish = this.save.tankFish.find((f) => f.uid === fishUid);
+        if (fish) fish.xp += xpGain;
+        this.grantXp(xpGain);
+        this.dirtySave = true;
+        this.syncUI();
       }
     });
 
@@ -95,12 +122,18 @@ export class TideglassGame {
       },
       onFeed: () => {
         audio.unlock();
+        if (this.save.food <= 0) {
+          audio.playEmpty();
+          this.ui.showToast('Out of fish food — Forage or visit the Shop!');
+          return;
+        }
         this.aquarium.dropFoodAt(this.width * (0.28 + Math.random() * 0.44));
       },
       onCollectAll: () => {
         audio.unlock();
         this.aquarium.collectAllPearls();
       },
+      onForage: () => this.forage(),
       onOpenSheet: (sheet) => {
         audio.unlock();
         audio.playTap();
@@ -123,6 +156,15 @@ export class TideglassGame {
         audio.unlock();
         this.dive.reelNow();
       },
+      onTriggerTug: () => {
+        audio.unlock();
+        this.dive.triggerTug();
+      },
+      onTriggerSteady: () => {
+        audio.unlock();
+        this.dive.triggerSteady();
+      },
+      onBuySupply: (id) => this.buySupply(id),
       onBuyUpgrade: (id) => this.buyUpgrade(id),
       onBuyOrToggleDecor: (id) => this.buyOrToggleDecor(id),
       onBuyOrEquipTheme: (id) => this.buyOrEquipTheme(id),
@@ -236,9 +278,104 @@ export class TideglassGame {
     }, 220);
   }
 
-  private startDive(zoneId: ZoneId): void {
-    if (!this.save.unlockedZones.includes(zoneId)) return;
+  private grantXp(amount: number): void {
+    const res = grantPlayerXp(this.save, amount);
+    if (res.leveledUpTo) {
+      audio.playLevelUp();
+      this.ui.showToast(`Level up! Lv ${res.leveledUpTo}`);
+    }
+  }
+
+  private getStaminaRegenSec(now: number, maxStamina: number): number {
+    if (this.save.stamina >= maxStamina) return 0;
+    const elapsed = Math.max(0, now - this.save.lastStaminaRegenAt);
+    return Math.max(0, STAMINA_REGEN_SECONDS - elapsed / 1000);
+  }
+
+  private getForageCooldownSec(now: number): number {
+    const elapsed = Math.max(0, now - this.save.lastForageAt);
+    return Math.max(0, FORAGE_COOLDOWN_SECONDS - elapsed / 1000);
+  }
+
+  private processStaminaRegen(): void {
+    const maxStamina = getMaxStamina(this.save.upgrades.stamina);
+    const now = Date.now();
+    if (this.save.stamina >= maxStamina) {
+      this.save.lastStaminaRegenAt = now;
+      return;
+    }
+    const intervalMs = STAMINA_REGEN_SECONDS * 1000;
+    const elapsed = now - this.save.lastStaminaRegenAt;
+    if (elapsed < intervalMs) return;
+    const gained = Math.min(maxStamina - this.save.stamina, Math.floor(elapsed / intervalMs));
+    this.save.stamina += gained;
+    this.save.lastStaminaRegenAt =
+      this.save.stamina >= maxStamina ? now : this.save.lastStaminaRegenAt + gained * intervalMs;
+    this.dirtySave = true;
+  }
+
+  private forage(): void {
     audio.unlock();
+    const now = Date.now();
+    if (now - this.save.lastForageAt < FORAGE_COOLDOWN_SECONDS * 1000) return;
+    const baitBefore = this.save.bait;
+    const foodBefore = this.save.food;
+    this.save.bait = Math.min(MAX_BAIT_STOCK, this.save.bait + 1);
+    this.save.food = Math.min(MAX_FOOD_STOCK, this.save.food + 1);
+    if (this.save.bait === baitBefore && this.save.food === foodBefore) {
+      this.ui.showToast('Bait and food are already full!');
+      return;
+    }
+    this.save.lastForageAt = now;
+    audio.playBubble(1.3);
+    this.ui.showToast('Foraged +1 🪱 & +1 🥣');
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private buySupply(id: SupplyId): void {
+    const def = SUPPLY_MAP[id];
+    if (!def) return;
+    if (this.save.level < def.requiredLevel || this.save.pearls < def.cost) return;
+    const maxStamina = getMaxStamina(this.save.upgrades.stamina);
+    if (def.staminaGain && this.save.stamina >= maxStamina) {
+      this.ui.showToast('Stamina is already full!');
+      return;
+    }
+    this.save.pearls -= def.cost;
+    if (def.baitGain) this.save.bait = Math.min(MAX_BAIT_STOCK, this.save.bait + def.baitGain);
+    if (def.foodGain) this.save.food = Math.min(MAX_FOOD_STOCK, this.save.food + def.foodGain);
+    if (def.staminaGain) this.save.stamina = Math.min(maxStamina, this.save.stamina + def.staminaGain);
+    audio.playPurchase();
+    this.ui.showToast(`${def.name} added!`);
+    this.dirtySave = true;
+    this.syncUI();
+  }
+
+  private startDive(zoneId: ZoneId): void {
+    const zone = ZONE_MAP[zoneId];
+    if (!zone || !this.save.unlockedZones.includes(zoneId)) return;
+    if (this.save.level < zone.requiredLevel) {
+      this.ui.showToast(`Reach Lv ${zone.requiredLevel} to fish ${zone.name}`);
+      return;
+    }
+    if (this.save.bait <= 0) {
+      audio.playEmpty();
+      this.ui.showToast('Out of bait — Forage or buy worms in the Shop');
+      return;
+    }
+    if (this.save.stamina <= 0) {
+      audio.playEmpty();
+      this.ui.showToast('Out of stamina — rest a moment or drink a tonic');
+      return;
+    }
+    audio.unlock();
+    const maxStamina = getMaxStamina(this.save.upgrades.stamina);
+    const wasFull = this.save.stamina >= maxStamina;
+    this.save.bait -= 1;
+    this.save.stamina -= 1;
+    if (wasFull) this.save.lastStaminaRegenAt = Date.now();
+    this.dirtySave = true;
     this.activeSheet = null;
     this.selectedFish = null;
     this.aquarium.clearSelection();
@@ -252,6 +389,11 @@ export class TideglassGame {
 
   private handleDiveFinished(result: DiveResult): void {
     let addedCount = 0;
+
+    const xp = grantPlayerXp(this.save, result.xpGained);
+    result.leveledUpFrom = xp.leveledUpFrom ?? undefined;
+    result.leveledUpTo = xp.leveledUpTo ?? undefined;
+    if (xp.leveledUpTo) audio.playLevelUp();
 
     if (!result.snapped) {
       const totalPearls = result.pearlsCollected + result.bonusPearls;
@@ -283,9 +425,11 @@ export class TideglassGame {
           item.stored = true;
         }
       }
-      this.dirtySave = true;
-      persistSave(this.save);
+    } else {
+      this.save.divesLost += 1;
     }
+    this.dirtySave = true;
+    persistSave(this.save);
 
     this.lastResult = result;
 
@@ -301,6 +445,7 @@ export class TideglassGame {
   private unlockZone(zoneId: ZoneId): void {
     const zone = ZONE_MAP[zoneId];
     if (!zone || this.save.unlockedZones.includes(zoneId)) return;
+    if (this.save.level < zone.requiredLevel) return;
     if (Object.keys(this.save.discoveries).length < zone.requiredSpecies) return;
     if (this.save.pearls < zone.unlockCost) return;
 
@@ -313,7 +458,10 @@ export class TideglassGame {
   }
 
   private buyUpgrade(id: UpgradeId): void {
+    const def = UPGRADES.find((u) => u.id === id);
     const lvl = this.save.upgrades[id];
+    if (!def || lvl >= def.maxLevel) return;
+    if (this.save.level < def.requiredPlayerLevel(lvl + 1)) return;
     const cost = getUpgradeCost(id, lvl);
     if (!Number.isFinite(cost) || this.save.pearls < cost) return;
     this.save.pearls -= cost;
@@ -327,6 +475,7 @@ export class TideglassGame {
     const def = DECOR_MAP[id];
     if (!def) return;
     if (!this.save.ownedDecor.includes(id)) {
+      if (this.save.level < def.requiredLevel) return;
       if (this.save.pearls < def.cost) return;
       this.save.pearls -= def.cost;
       this.save.ownedDecor.push(id);
@@ -348,6 +497,7 @@ export class TideglassGame {
     const def = THEME_MAP[id];
     if (!def) return;
     if (!this.save.ownedThemes.includes(id)) {
+      if (this.save.level < def.requiredLevel) return;
       if (this.save.pearls < def.cost) return;
       this.save.pearls -= def.cost;
       this.save.ownedThemes.push(id);
@@ -417,6 +567,8 @@ export class TideglassGame {
     this.selectedFish = null;
     this.lastResult = null;
     this.pendingPearls = 0;
+    this.dirtySave = false;
+    this.uiTickTimer = 0;
     this.aquarium.syncFish(this.save);
     this.ui.showToast('Fresh tank started!');
     this.syncUI();
@@ -424,23 +576,51 @@ export class TideglassGame {
 
   private getHudSnapshot(): HudSnapshot {
     const diveStats = this.dive.getLiveStats();
+    const now = Date.now();
+    const level = this.save.level;
+    const maxStamina = getMaxStamina(this.save.upgrades.stamina);
+    const rodRank = getRodRank(level);
     return {
       mode: this.mode,
       pearls: this.save.pearls,
+      level,
+      xp: this.save.xp,
+      xpForNext: getXpForNextLevel(level),
+      bait: this.save.bait,
+      maxBait: MAX_BAIT_STOCK,
+      food: this.save.food,
+      maxFood: MAX_FOOD_STOCK,
+      stamina: this.save.stamina,
+      maxStamina,
+      staminaRegenSec: this.getStaminaRegenSec(now, maxStamina),
+      forageCooldownSec: this.getForageCooldownSec(now),
       tankCount: this.save.tankFish.length,
       tankCapacity: getTankCapacity(this.save.upgrades.capacity),
+      hungryFishCount: this.save.tankFish.filter((f) => f.hunger < 35).length,
       discoveredCount: Object.keys(this.save.discoveries).length,
       totalSpecies: SPECIES.length,
       muted: this.save.muted,
       pearlRatePerMin: calculateTankPearlRate(this.save),
       pendingPearls: this.pendingPearls,
+      rodTitle: rodRank.title,
+      rodTier: rodRank.tier,
+      shieldMax: getIronLeaderCharges(level),
       diveZone: diveStats.zoneId,
       divePhase: diveStats.phase,
       diveDepth: diveStats.depth,
       diveMaxLineDepth: diveStats.maxLineDepth || getMaxLineDepth(this.save.upgrades.line),
       divePearls: diveStats.pearls,
       diveCatches: diveStats.catches,
-      diveHookCapacity: diveStats.hookCapacity
+      diveHookCapacity: diveStats.hookCapacity,
+      diveShieldCharges: diveStats.shieldCharges,
+      diveShieldMax: diveStats.shieldMax,
+      tugCooldown: diveStats.tugCooldown,
+      tugMaxCooldown: diveStats.tugMaxCooldown,
+      tugUnlocked: diveStats.tugUnlocked,
+      steadyCooldown: diveStats.steadyCooldown,
+      steadyMaxCooldown: diveStats.steadyMaxCooldown,
+      steadyActiveSec: diveStats.steadyActiveSec,
+      steadyUnlocked: diveStats.steadyUnlocked
     };
   }
 
@@ -473,6 +653,14 @@ export class TideglassGame {
       this.saveTimer = 0;
       this.dirtySave = false;
       persistSave(this.save);
+    }
+
+    // Keep stamina regen, forage cooldown and live HUD timers ticking
+    this.uiTickTimer += dt;
+    if (this.uiTickTimer >= 0.25) {
+      this.uiTickTimer = 0;
+      this.processStaminaRegen();
+      this.syncUI();
     }
 
     this.rafId = requestAnimationFrame((t) => this.loop(t));

@@ -122,7 +122,6 @@ export class DiveScene {
   private flashAlpha = 0;
   private shieldFlashAlpha = 0;
 
-  private playerLevel = 1;
   private pearlBonusMult = 1;
   private maxLineDepth = 22;
   private maxLinePx = 22 * PX_PER_METER;
@@ -200,7 +199,6 @@ export class DiveScene {
     this.keys.clear();
 
     const zone = ZONE_MAP[zoneId];
-    this.playerLevel = save.level;
     this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
     this.maxLineDepth = Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line));
     this.maxLinePx = this.maxLineDepth * PX_PER_METER;
