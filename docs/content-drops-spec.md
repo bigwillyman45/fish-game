@@ -9,8 +9,9 @@ General rules for every drop:
 - Extend `SaveState` with new fields; keep `SAVE_VERSION = 4` and the storage
   key `tideglass_save_v3`. `migrateSave` in `src/storage.ts` must fill sane
   defaults for older saves (including saves created before this drop).
-- Never commit `node_modules`, `dist`, `.build-check` or logs.
-- Keep `node node_modules/typescript/bin/tsc --noEmit`, `npm.cmd test` and a
+- Never commit `node_modules`, `.build-check` or logs. `dist/` is tracked and
+  rebuilt from source with `npm run build`.
+- Keep `node node_modules/typescript/bin/tsc --noEmit`, `npm test` and a
   production build (`node node_modules/vite/bin/vite.js build --outDir .build-check --emptyOutDir`,
   then delete) green. Update existing tests if a deliberate balance change
   moves a number, and add unit tests for new pure logic.
@@ -18,7 +19,7 @@ General rules for every drop:
   `game.ts` thin where practical. `src/ui/dom.ts` is the only UI file.
 - All buttons are `<button type="button">`; all user text rendered through
   `innerHTML` is escaped.
-- `npm.cmd` is required on Windows PowerShell (`npm` is blocked).
+- If Windows PowerShell blocks the `npm` shim, use `npm.cmd` for the same commands.
 
 ---
 
@@ -557,4 +558,4 @@ the mode was a normal dive: +60 pearls). Ensure migrateSave fills missing
 - [ ] Drop 1: training to Master and casting in Coral Cathedral works (debug panel); new species appear; eel hazard visible; leviathan encounter can be forced and lands a trophy; Tackle Bench craft changes modifiers; Endless works and records a best score; Guide lists Leviathans; Angler tab lists Tackle Bench.
 - [ ] Drop 2: two bonded fish can breed an egg with 2 food, debug hatch creates a morph baby; morphs render and are tracked in Guide; Whopper marker & bonus; daily visitor can be claimed; new decor draws and taps; Coral Court theme selectable.
 - [ ] Drop 3: moon pill & festival pill show; Angler Tonight card; festival species can be caught; feeding/selling/donating from roster works; museum milestones claimable; Guide shows mastery stars, morphs, museum.
-- [ ] `tsc --noEmit`, `npm.cmd test`, production build, fresh-save browser smoke with zero console errors.
+- [ ] `tsc --noEmit`, `npm test`, production build, fresh-save browser smoke with zero console errors.
