@@ -2408,3 +2408,61 @@ div.swatch-face { cursor: default; }
     box-shadow: 0 0 0 3px rgba(255, 236, 160, 0.8);
   }
 }
+
+/* ---- Phase 2 HUD: chip row, empty states, hints ---- */
+.fab-pill.dimmed { opacity: 0.6; }
+.hud-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: calc(100% - 4px);
+  pointer-events: none;
+}
+.hud-chip-row[hidden] { display: none; }
+.hud-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: var(--text-main);
+  font: 700 11px var(--font-display);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.hud-chip:active { transform: scale(0.95); }
+.hud-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-chip-title { flex: 0 1 auto; max-width: 150px; color: var(--text-muted); }
+.hud-chip-tide { border-color: rgba(85, 230, 224, 0.5); background: rgba(85, 230, 224, 0.14); }
+.hud-chip-tide.ready { background: linear-gradient(135deg, rgba(108, 240, 179, 0.9), rgba(85, 230, 224, 0.9)); color: #092634; }
+.hud-chip-breeze { border-color: rgba(120, 190, 255, 0.5); background: rgba(120, 190, 255, 0.14); }
+.hud-chip-goal { flex: 0 1 auto; max-width: 100%; border-color: rgba(255, 210, 92, 0.5); background: rgba(255, 210, 92, 0.12); }
+.hud-chip-goal.ready { background: linear-gradient(135deg, rgba(255, 210, 92, 0.92), rgba(255, 148, 82, 0.92)); color: #1f2028; }
+
+.empty-wing { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.empty-wing-sub { font-size: 12px; }
+.empty-wing-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.shop-afford-hint {
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(255, 210, 92, 0.1);
+  border: 1px solid rgba(255, 210, 92, 0.3);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Photo Studio: stamp / save / exit always share one row (360-390px) */
+.photo-studio-bar .photo-bar { flex-wrap: nowrap; gap: 4px; padding: 5px; }
+.photo-studio-bar .photo-bar .btn { min-width: 0; padding-inline: 10px; font-size: 12.5px; white-space: nowrap; }

@@ -2,7 +2,7 @@
 // Import catalog first so module evaluation order stays cycle-safe
 // (catalog -> fishing -> ecosystem -> catalog is only safe when catalog's
 // body has not started evaluating yet).
-import { HUNGRY_THRESHOLD, SPECIES_MAP, ZONE_MAP } from '../data/catalog';
+import { DECOR_ITEMS, HUNGRY_THRESHOLD, SPECIES_MAP, SUPPLIES, THEMES, UPGRADES, ZONE_MAP, getUpgradeCost } from '../data/catalog';
 import { WATER_CLEAN_SUGGEST_THRESHOLD, isTideBlessingReady } from '../data/ecosystem';
 import {
   DERBY_CASTS,
@@ -23,7 +23,11 @@ import {
 } from '../data/expeditions';
 import { isVisitorRequestMet } from '../data/hatchery';
 import { MUSEUM_MILESTONES, canClaimMuseumMilestone } from '../data/ocean';
-import { canClaimReefGoal } from '../data/milestones';
+import { canClaimReefGoal, getActiveReefGoal } from '../data/milestones';
+import { COMPANIONS } from '../data/companions';
+import { TANKS, TANK_MAP, getAllTankFish } from '../data/tanks';
+import { getSupplyPurchaseBlock } from '../gameLogic';
+import { isFishOnExpedition } from '../data/expeditions';
 import type { ActiveSheet, DivePhase, ExpeditionRouteId, HudSnapshot, LureId, OrderSlot, SaveState, ShopTab } from '../types';
 
 // ---------------------------------------------------------------------------
@@ -426,4 +430,186 @@ export function feedButtonLabel(hungryCount: number, food?: number): string {
 /** Hand-edited saves must never show 999/25 (value and meter fill are both clamped). */
 export function clampProgress(progress: number, target: number): number {
   return Math.max(0, Math.min(progress, target));
+}
+
+
+// ---------------------------------------------------------------------------
+// Phase 2 HUD: tide/breeze chips, next-goal chip, empty states, copy helpers
+// ---------------------------------------------------------------------------
+
+/** Tank charge at which the compact Tide Blessing chip appears on the bare tank HUD. */
+export const TIDE_CHIP_MIN_CHARGE = 50;
+
+export interface TideChipState {
+  /** Structural: whether the chip exists. The text is patched in place, never keyed. */
+  show: boolean;
+  ready: boolean;
+  text: string;
+}
+
+export function getTideChipState(hud: Pick<HudSnapshot, 'tankCharge' | 'tideBlessingReady'>): TideChipState {
+  const raw = Number.isFinite(hud.tankCharge) ? hud.tankCharge : 0;
+  const pct = Math.max(0, Math.min(100, Math.round(raw)));
+  if (hud.tideBlessingReady) return { show: true, ready: true, text: 'Blessed cast ready' };
+  return { show: raw >= TIDE_CHIP_MIN_CHARGE, ready: false, text: `Tide ${pct}%` };
+}
+
+/** m:ss countdown used by the Ocean Breeze chip. */
+export function formatBreezeClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.ceil(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export interface BreezeChipState {
+  show: boolean;
+  text: string;
+}
+
+export function getBreezeChipState(oceanBreezeSec: number): BreezeChipState {
+  const show = Number.isFinite(oceanBreezeSec) && oceanBreezeSec > 0;
+  return { show, text: `Breeze ${formatBreezeClock(oceanBreezeSec)}` };
+}
+
+export interface NextGoalChip {
+  title: string;
+  claimable: boolean;
+  label: string;
+}
+
+/** Onboarding chip under the top HUD; null once every Reef Goal is claimed. */
+export function getNextGoalChip(save: SaveState): NextGoalChip | null {
+  const goal = getActiveReefGoal(save);
+  if (!goal) return null;
+  const claimable = canClaimReefGoal(save);
+  return {
+    title: goal.title,
+    claimable,
+    label: claimable ? `Goal ready: ${goal.title} - Claim` : `Next goal: ${goal.title} \u2192`
+  };
+}
+
+export interface EmptyWingGuidance {
+  /** The active wing has no fish. */
+  empty: boolean;
+  storedCount: number;
+  /** Fish elsewhere that can be moved in right now (stored fish not on an expedition, or other-wing fish). */
+  movable: { kind: 'wing'; uid: string; wingId: string } | { kind: 'stored'; uid: string } | null;
+  otherWingFish: number;
+  /** Any fish exists outside the active wing. */
+  hasFishElsewhere: boolean;
+}
+
+export function getEmptyWingGuidance(save: SaveState): EmptyWingGuidance {
+  const stored = save.storedFish ?? [];
+  const active = save.tankFish ?? [];
+  let wingSource: EmptyWingGuidance['movable'] = null;
+  let otherWingFish = 0;
+  for (const tid of save.unlockedTanks ?? []) {
+    if (tid === save.activeTankId || !TANK_MAP[tid]) continue;
+    const fish = save.tankWings?.[tid]?.fish ?? [];
+    otherWingFish += fish.length;
+    if (!wingSource && fish.length > 0) wingSource = { kind: 'wing', uid: fish[0].uid, wingId: tid };
+  }
+  const idleStored = stored.find((f) => !isFishOnExpedition(save, f.uid));
+  const movable: EmptyWingGuidance['movable'] = wingSource ?? (idleStored ? { kind: 'stored', uid: idleStored.uid } : null);
+  return {
+    empty: active.length === 0,
+    storedCount: stored.length,
+    movable,
+    otherWingFish,
+    hasFishElsewhere: stored.length > 0 || otherWingFish > 0
+  };
+}
+
+/** My Fish header subtitle: wing-aware counts. "other wings" is omitted when zero. */
+export function formatRosterSubtitle(save: SaveState, capacity: number): string {
+  const active = (save.tankFish ?? []).length;
+  const other = Math.max(0, getAllTankFish(save).length - active);
+  const short = TANK_MAP[save.activeTankId]?.shortName ?? 'Lagoon';
+  const parts = [`${active}/${capacity} in ${short}`];
+  if (other > 0) parts.push(`${other} in other wings`);
+  parts.push(`${(save.storedFish ?? []).length} in cove storage`);
+  return parts.join(' \u00b7 ');
+}
+
+export type ShopHintSection = 'supplies' | 'gear' | 'tank' | 'dock';
+
+interface ShopOption {
+  name: string;
+  cost: number;
+  /** Level / rank / stock gates are met, so only pearls stand between the player and buying it. */
+  ready: boolean;
+}
+
+/** Everything still unbought in a shop section; `ready` marks what is not level- or stock-gated. */
+function getShopOptions(save: SaveState, section: ShopHintSection): ShopOption[] {
+  const out: ShopOption[] = [];
+  if (section === 'supplies') {
+    const rich = { ...save, pearls: Number.MAX_SAFE_INTEGER };
+    for (const s of SUPPLIES) {
+      const block = getSupplyPurchaseBlock(rich, s);
+      if (block === null || block === 'level') out.push({ name: s.name, cost: s.cost, ready: block === null });
+    }
+  } else if (section === 'gear') {
+    for (const u of UPGRADES) {
+      const lvl = save.upgrades?.[u.id] ?? 0;
+      if (lvl < u.maxLevel) {
+        out.push({ name: u.name, cost: getUpgradeCost(u.id, lvl), ready: save.level >= u.requiredPlayerLevel(lvl + 1) });
+      }
+    }
+    for (const l of LURE_LIST) {
+      if (l.cost > 0) out.push({ name: l.name, cost: l.cost, ready: (save.skillRank ?? 0) >= l.requiredRank });
+    }
+  } else if (section === 'tank') {
+    for (const d of DECOR_ITEMS) {
+      if (!(save.ownedDecor ?? []).includes(d.id)) out.push({ name: d.name, cost: d.cost, ready: save.level >= d.requiredLevel });
+    }
+    for (const c of COMPANIONS) {
+      if (!(save.ownedCompanions ?? []).includes(c.id)) out.push({ name: c.name, cost: c.cost, ready: save.level >= c.requiredLevel });
+    }
+    for (const t of THEMES) {
+      if (!(save.ownedThemes ?? []).includes(t.id)) out.push({ name: t.name, cost: t.cost, ready: save.level >= t.requiredLevel });
+    }
+    for (const t of TANKS) {
+      if (!(save.unlockedTanks ?? []).includes(t.id)) out.push({ name: t.name, cost: t.cost, ready: save.level >= t.requiredLevel });
+    }
+  }
+  // Free starter items are not purchases; they must never count as "affordable".
+  return out.filter((o) => o.cost > 0);
+}
+
+export const EARN_PEARLS_HINT = 'Earn pearls by diving or collecting from your tank';
+
+/**
+ * One-line hint for a Shop tab where nothing is affordable. Null when the player can already
+ * afford something here, or when the tab has nothing left to buy. Elsewhere-affordable items
+ * (cheapest first, Supplies preferred) are offered so the tab is never a dead end. It only
+ * changes when pearls cross a listed price, which the pearl-tier key already rebuilds on.
+ */
+export function getShopAffordHint(save: SaveState, section: ShopHintSection): string | null {
+  const here = getShopOptions(save, section);
+  if (here.length === 0) return null;
+  if (here.some((o) => o.ready && o.cost <= save.pearls)) return null;
+  const others: ShopOption[] = [];
+  for (const other of ['supplies', 'gear', 'tank'] as ShopHintSection[]) {
+    if (other !== section) others.push(...getShopOptions(save, other).filter((o) => o.ready && o.cost <= save.pearls));
+  }
+  const supplies = section === 'supplies' ? [] : others.filter((o) => SUPPLIES.some((s) => s.name === o.name));
+  const pool = supplies.length > 0 ? supplies : others;
+  if (pool.length === 0) return `${EARN_PEARLS_HINT}.`;
+  const cheapest = [...pool].sort((a, b) => a.cost - b.cost)[0];
+  return `You can afford: ${cheapest.name} (${cheapest.cost})`;
+}
+
+export const COMPANION_MANAGE_HINT = 'Manage in Shop > Tank > Companions';
+
+export function formatCompanionTapMessage(c: { icon: string; name: string; bonusLabel: string }): string {
+  return `${c.icon} ${c.name}: ${c.bonusLabel}. ${COMPANION_MANAGE_HINT}`;
+}
+
+/** Empty-haul line: just the fact when the coaching tip follows, otherwise the full nudge. */
+export function formatEmptyHaulLine(coachTipShown: boolean): string {
+  return coachTipShown
+    ? 'Empty hook this time.'
+    : 'Empty hook this time \u2014 line up fish on the way up to hook them!';
 }
