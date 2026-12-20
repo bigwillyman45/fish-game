@@ -2466,3 +2466,27 @@ div.swatch-face { cursor: default; }
 /* Photo Studio: stamp / save / exit always share one row (360-390px) */
 .photo-studio-bar .photo-bar { flex-wrap: nowrap; gap: 4px; padding: 5px; }
 .photo-studio-bar .photo-bar .btn { min-width: 0; padding-inline: 10px; font-size: 12.5px; white-space: nowrap; }
+/* Cast sheet "Next cast" breakdown + Shop supply projections */
+.next-cast {
+  border-radius: 14px;
+  background: rgba(85, 230, 224, 0.07);
+  border: 1px solid rgba(85, 230, 224, 0.24);
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-main);
+}
+.next-cast > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  cursor: pointer;
+  min-height: 28px;
+}
+.next-cast-title { font: 700 11px var(--font-display); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.next-cast-head { font-weight: 700; }
+.next-cast-row { padding: 3px 0; overflow-wrap: anywhere; color: var(--text-muted); }
+.supply-projection { margin-top: 2px; font-size: 11.5px; color: var(--text-muted); }
+.supply-projection.supply-waste { color: #ffd98a; }
+.btn.supply-fill { margin-top: 6px; padding: 5px 10px; font-size: 12px; min-height: 32px; }

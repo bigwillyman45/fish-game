@@ -61,6 +61,22 @@ import { drawFish } from './fishRenderer';
 const PX_PER_METER = 32;
 const SURFACE_SCREEN_Y = 178; // Sky above surface at start/end
 
+/** No hazard (generated or spawned mid-dive) may sit above this depth: roughly the first 2s of descent. */
+export const HAZARD_GRACE_METERS = 12;
+/** At most this many moving hazards (eels/barracudas) may share any vertical window of MOVING_HAZARD_WINDOW_METERS. */
+export const MAX_MOVING_HAZARDS_PER_WINDOW = 1;
+export const MOVING_HAZARD_WINDOW_METERS = 9;
+/** Patrol speed ramps from SPEED_RAMP_MIN at the surface to SPEED_RAMP_MAX at SPEED_RAMP_FULL_METERS and below. */
+const HAZARD_SPEED_RAMP_MIN = 0.72;
+const HAZARD_SPEED_RAMP_MAX = 1.0;
+const HAZARD_SPEED_RAMP_FULL_METERS = 300;
+
+/** Patrol speed multiplier for a moving hazard at the given depth (m). Exported for tests. */
+export function getHazardPatrolSpeedMult(depthMeters: number): number {
+  const t = Math.max(0, Math.min(1, depthMeters / HAZARD_SPEED_RAMP_FULL_METERS));
+  return HAZARD_SPEED_RAMP_MIN + (HAZARD_SPEED_RAMP_MAX - HAZARD_SPEED_RAMP_MIN) * t;
+}
+
 interface DiveFish {
   id: number;
   species: FishSpecies;
@@ -627,7 +643,7 @@ export class DiveScene {
     const zone = ZONE_MAP[this.zoneId];
     const maxGeneratePx = this.columnPx;
     const zonePx = zone.maxDepthMeters * PX_PER_METER;
-    const safeTopPx = 4.2 * PX_PER_METER; // Grace stretch near surface
+    const safeTopPx = 4.2 * PX_PER_METER; // Grace stretch near surface (hazards use HAZARD_GRACE_METERS)
     const step = 126;
 
     for (let y = safeTopPx; y < maxGeneratePx + 180; y += step) {
@@ -693,7 +709,7 @@ export class DiveScene {
       // Fair, high-contrast line-snapping hazards!
       const endlessRamp = this.endless ? 1 + ramp * 0.5 : 1;
       const hazChance = Math.min(0.9, zone.hazardDensity * (0.65 + bandFrac * 0.45) * endlessRamp);
-      if (y > 6.5 * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
+      if (y > HAZARD_GRACE_METERS * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
         const hx = 62 + Math.random() * Math.max(80, this.width - 124);
         this.spawnHazard(hx, y + (Math.random() - 0.5) * 44);
         // Endless: hazards thicken with depth (a second hazard in the same band).
@@ -735,8 +751,9 @@ export class DiveScene {
     }
   }
 
-  private spawnHazard(x: number, y: number): void {
+  private spawnHazard(x: number, rawY: number, fromPool = false): void {
     const zone = ZONE_MAP[this.zoneId];
+    const y = Math.max(rawY, (HAZARD_GRACE_METERS + 1) * PX_PER_METER);
     let kind: DiveHazard['kind'] = 'jelly';
     if (zone.hazardType === 'eel') {
       const roll = Math.random();
@@ -757,6 +774,19 @@ export class DiveScene {
     if (this.endless && y > 280 * PX_PER_METER && Math.random() < 0.3) kind = 'eel';
     // Endless: thermal plumes vent from the deep abyss floor.
     if (this.endless && y > 350 * PX_PER_METER && Math.random() < 0.25) kind = 'plume';
+    // Cap simultaneous patrollers: an over-crowded lane is skipped (cursed pools keep their danger as an urchin).
+    if (kind === 'eel' || kind === 'barracuda') {
+      const windowPx = MOVING_HAZARD_WINDOW_METERS * PX_PER_METER;
+      let nearby = 0;
+      for (const h of this.hazards) {
+        if ((h.kind === 'eel' || h.kind === 'barracuda') && Math.abs(h.y - y) <= windowPx) nearby++;
+      }
+      if (nearby >= MAX_MOVING_HAZARDS_PER_WINDOW) {
+        if (!fromPool) return;
+        kind = 'urchin';
+      }
+    }
+    const speedMult = getHazardPatrolSpeedMult(y / PX_PER_METER);
     const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     this.hazards.push({
       id: this.nextId++,
@@ -766,9 +796,9 @@ export class DiveScene {
       y,
       vx:
         kind === 'eel'
-          ? facing * (140 + Math.random() * 50)
+          ? facing * (140 + Math.random() * 50) * speedMult
           : kind === 'barracuda'
-            ? facing * (95 + Math.random() * 45)
+            ? facing * (95 + Math.random() * 45) * speedMult
             : 0,
       facing,
       phase: Math.random() * Math.PI * 2,
@@ -906,7 +936,7 @@ export class DiveScene {
       const hz = 1 + (Math.random() < 0.5 ? 1 : 0);
       for (let i = 0; i < hz; i++) {
         const hx = Math.min(this.width - 62, Math.max(62, pool.x + side() * (95 + Math.random() * 60)));
-        this.spawnHazard(hx, pool.y + (Math.random() - 0.5) * 120);
+        this.spawnHazard(hx, pool.y + (Math.random() - 0.5) * 120, true);
       }
       this.spawnText(pool.x, pool.y - 22, 'Cursed pool! Danger and a rare fish', meta.color);
     } else if (pool.kind === 'thermal_updraft') {
@@ -1518,7 +1548,7 @@ export class DiveScene {
         hz.x = hz.baseX + Math.sin(hz.phase * 0.7) * 42;
       } else if (hz.kind === 'barracuda' || hz.kind === 'eel') {
         // Eels surge in sudden electric lunges between slower patrols.
-        const surge = hz.kind === 'eel' ? 1 + 0.9 * Math.pow(Math.max(0, Math.sin(hz.phase * 0.55)), 6) : 1;
+        const surge = hz.kind === 'eel' ? 1 + 0.7 * Math.pow(Math.max(0, Math.sin(hz.phase * 0.55)), 6) : 1;
         hz.x += hz.vx * surge * dt;
         if (hz.x < 34) {
           hz.x = 34;
@@ -2013,6 +2043,7 @@ export class DiveScene {
     for (const hz of this.hazards) {
       const sy = hz.y - this.cameraY;
       if (sy < -60 || sy > h + 60) continue;
+      this.drawHazardLane(ctx, hz, sy);
       this.drawHazard(ctx, hz, sy);
     }
 
@@ -2773,6 +2804,38 @@ export class DiveScene {
       ctx.arc(0, 0, R * 1.08, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  /** Faint lane + trail for patrolling hazards so their path is readable before they cross. */
+  private drawHazardLane(ctx: CanvasRenderingContext2D, hz: DiveHazard, sy: number): void {
+    if (hz.kind !== 'eel' && hz.kind !== 'barracuda') return;
+    const ahead = this.phase === 'reeling' ? this.hookY - hz.y : hz.y - this.hookY;
+    if (ahead < -40 || ahead > 520) return;
+    const near = Math.max(0, Math.min(1, 1 - Math.max(0, ahead) / 520));
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.setLineDash([6, 10]);
+    ctx.lineDashOffset = -this.time * 18 * (hz.vx >= 0 ? 1 : -1);
+    ctx.strokeStyle = `rgba(255, 110, 140, ${(0.07 + near * 0.13).toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(30, sy);
+    ctx.lineTo(this.width - 30, sy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Streak trailing behind the swimmer, pointing back along its lane.
+    const dir = hz.vx >= 0 ? 1 : -1;
+    const tail = 70 + near * 40;
+    const g = ctx.createLinearGradient(hz.x, 0, hz.x - dir * tail, 0);
+    g.addColorStop(0, `rgba(255, 110, 140, ${(0.22 + near * 0.18).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 110, 140, 0)');
+    ctx.strokeStyle = g;
+    ctx.lineWidth = hz.radius * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(hz.x, sy);
+    ctx.lineTo(hz.x - dir * tail, sy);
+    ctx.stroke();
     ctx.restore();
   }
 

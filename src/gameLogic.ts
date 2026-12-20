@@ -10,6 +10,7 @@ import {
   RARE_MAP,
   buildDiveModifiers,
   getDailyQuest,
+  getEquippedBobberDef,
   getEquippedLureDef,
   getDateKey,
   getDerbyDiveScore,
@@ -39,7 +40,10 @@ import {
   type MuseumMilestone
 } from './data/ocean';
 import { isFishOnExpedition } from './data/expeditions';
-import { TANK_CHARGE_MAX, isTideBlessingReady } from './data/ecosystem';
+import { TANK_CHARGE_MAX, getTankDiveBonuses, isTideBlessingReady } from './data/ecosystem';
+import { getTankRoleSummary } from './data/fishRoles';
+import { getCraftedModifiers } from './data/crafting';
+import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getOceanWeather, getWeekFestival } from './data/ocean';
 import { getAllOwnedFish, removeFishFromAllLocations } from './data/tanks';
 import type { AccessoryId, DyeId } from './data/customization';
 import type {
@@ -670,6 +674,98 @@ export function getSupplyPurchaseBlock(
   return null;
 }
 
+export type SupplyStat = 'bait' | 'food' | 'stamina';
+
+export interface SupplyProjection {
+  stat: SupplyStat;
+  current: number;
+  cap: number;
+  /** Units the pack advertises. */
+  gain: number;
+  /** Stock after buying the whole pack (clamped to the cap). */
+  after: number;
+  /** Units of the pack that would be lost over the cap. */
+  wasted: number;
+  /** Units needed to reach the cap exactly (0 when already full). */
+  fillGain: number;
+  /** Pearls for exactly fillGain units, priced at the pack's unit price and rounded up. */
+  fillCost: number;
+  /** True when a cheaper "fill to cap" purchase makes sense (the full pack would overshoot). */
+  fillOffered: boolean;
+  /** Short projection, e.g. "+8 -> 15/15 (3 over cap)". */
+  text: string;
+}
+
+function supplyStat(def: SupplyDef): { stat: SupplyStat; gain: number } | null {
+  if (def.baitGain) return { stat: 'bait', gain: def.baitGain };
+  if (def.foodGain) return { stat: 'food', gain: def.foodGain };
+  if (def.staminaGain) return { stat: 'stamina', gain: def.staminaGain };
+  return null;
+}
+
+/**
+ * What buying this Shop supply would do to the stock right now, including waste over the cap and
+ * the proportional "Fill to cap" price (unit price = cost / gain, rounded up so it is never cheaper
+ * per unit than the pack itself).
+ */
+export function getSupplyProjection(
+  save: Pick<SaveState, 'bait' | 'food' | 'stamina' | 'upgrades'>,
+  def: SupplyDef
+): SupplyProjection | null {
+  const info = supplyStat(def);
+  if (!info) return null;
+  const { stat, gain } = info;
+  const cap = stat === 'bait' ? MAX_BAIT_STOCK : stat === 'food' ? MAX_FOOD_STOCK : getMaxStamina(save.upgrades.stamina);
+  const current = Math.max(0, save[stat]);
+  const after = Math.min(cap, current + gain);
+  const wasted = Math.max(0, current + gain - cap);
+  const fillGain = Math.max(0, cap - current);
+  const fillCost = fillGain > 0 ? Math.max(1, Math.ceil((def.cost * Math.min(fillGain, gain)) / gain)) : 0;
+  const fillOffered = wasted > 0 && fillGain > 0 && fillCost < def.cost;
+  return {
+    stat,
+    current,
+    cap,
+    gain,
+    after,
+    wasted,
+    fillGain,
+    fillCost,
+    fillOffered,
+    text: `+${gain} → ${after}/${cap}${wasted > 0 ? ` (${wasted} over cap)` : ''}`
+  };
+}
+
+export interface SupplyBuyResult {
+  ok: boolean;
+  spent: number;
+  gained: number;
+  /** Why nothing happened (null on success). */
+  block: SupplyPurchaseBlock | 'fill_unavailable';
+}
+
+/**
+ * Apply a Shop supply purchase. fill=true buys only what fits under the cap at the proportional
+ * price (falls back to refusing with 'fill_unavailable' when no fill is offered). Mutates the save.
+ */
+export function applySupplyPurchase(save: SaveState, def: SupplyDef, fill = false): SupplyBuyResult {
+  const projection = getSupplyProjection(save, def);
+  if (fill) {
+    if (!projection || !projection.fillOffered) return { ok: false, spent: 0, gained: 0, block: 'fill_unavailable' };
+    if (save.level < def.requiredLevel) return { ok: false, spent: 0, gained: 0, block: 'level' };
+    if (save.pearls < projection.fillCost) return { ok: false, spent: 0, gained: 0, block: 'pearls' };
+    save.pearls -= projection.fillCost;
+    save[projection.stat] = projection.cap;
+    return { ok: true, spent: projection.fillCost, gained: projection.fillGain, block: null };
+  }
+  const block = getSupplyPurchaseBlock(save, def);
+  if (block) return { ok: false, spent: 0, gained: 0, block };
+  const before = projection ? projection.current : 0;
+  save.pearls -= def.cost;
+  if (projection) save[projection.stat] = projection.after;
+  return { ok: true, spent: def.cost, gained: projection ? projection.after - before : 0, block: null };
+}
+
 /**
  * Longest line the player can actually pay out right now: gear line depth plus every
  * per-cast depth bonus (crafted tackle, weather, lure, tank synergies) — identical to the
@@ -677,6 +773,141 @@ export function getSupplyPurchaseBlock(
  */
 export function getEffectiveLineDepth(save: SaveState, date: Date = new Date()): number {
   return getMaxLineDepth(save.upgrades.line) + (buildDiveModifiers(save, date).depthBonusMeters ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// Next-cast modifier breakdown (Cast sheet)
+// ---------------------------------------------------------------------------
+
+export interface CastBreakdownLine {
+  label: string;
+  /** Additive groups: signed amount. Multiplicative groups: the factor (e.g. 1.25). */
+  value: number;
+}
+
+export interface CastBreakdownGroup {
+  id: 'line' | 'luck' | 'pearls' | 'pools';
+  title: string;
+  mode: 'add' | 'mult';
+  /** Exactly what DiveScene receives (line: getEffectiveLineDepth; others: buildDiveModifiers). */
+  total: number;
+  lines: CastBreakdownLine[];
+  /** One-line text, e.g. "Line 32m = 14 gear + 12 Crafted tackle + 6 Spring Tide". */
+  summary: string;
+}
+
+const fmtFactor = (v: number): string => {
+  const r = Math.round(v * 100) / 100;
+  return String(r);
+};
+
+function addGroup(
+  id: CastBreakdownGroup['id'],
+  title: string,
+  total: number,
+  lines: CastBreakdownLine[],
+  unit: string,
+  prefix: string
+): CastBreakdownGroup {
+  const kept = lines.filter((l) => l.value !== 0);
+  const parts = kept.map((l, i) => (l.value < 0 ? `- ${-l.value} ${l.label}` : `${i === 0 ? '' : '+ '}${l.value} ${l.label}`));
+  return {
+    id,
+    title,
+    mode: 'add',
+    total,
+    lines: kept,
+    summary: `${prefix} ${total}${unit}${kept.length > 0 ? ` = ${parts.join(' ')}` : ''}`
+  };
+}
+
+function multGroup(total: number, lines: CastBreakdownLine[]): CastBreakdownGroup {
+  const kept = lines.filter((l) => Math.abs(l.value - 1) > 1e-9);
+  return {
+    id: 'pearls',
+    title: 'Dive pearls',
+    mode: 'mult',
+    total,
+    lines: kept,
+    summary: `Pearls x${fmtFactor(total)}${kept.length > 0 ? ` = ${kept.map((l) => `x${fmtFactor(l.value)} ${l.label}`).join(' ')}` : ''}`
+  };
+}
+
+/**
+ * Labelled sources behind the next cast's line depth, luck, dive-pearl multiplier and pool count.
+ * Built from the same inputs as buildDiveModifiers / getEffectiveLineDepth: group totals are the
+ * real values, and the line items add (or multiply) back to them. Neutral sources are omitted;
+ * luck and pools are only returned when non-zero.
+ */
+export function getNextCastBreakdown(save: SaveState, date: Date = new Date()): CastBreakdownGroup[] {
+  const mods = buildDiveModifiers(save, date);
+  const lure = getEquippedLureDef(save);
+  const bob = getEquippedBobberDef(save);
+  const craft = getCraftedModifiers(save.crafted);
+  const moon = getMoonPhase(date);
+  const festival = getWeekFestival(date);
+  const weather = getOceanWeather(date);
+  const museumPct = getMuseumDiveBonusPct(save.museumClaimed);
+  const tank = getTankDiveBonuses(save);
+  const roles = getTankRoleSummary(save);
+  const blessed = tank.blessedCast;
+  const lureName = lure?.name ?? 'Lure';
+
+  // Line depth: gear + per-cast depth bonuses (identical terms to buildDiveModifiers).
+  const lineLines: CastBreakdownLine[] = [
+    { label: 'gear', value: getMaxLineDepth(save.upgrades.line) },
+    { label: lureName, value: lure?.depthBonusM ?? 0 },
+    { label: 'Crafted tackle', value: craft.depthBonusMeters },
+    { label: weather.name, value: weather.depthBonusMeters },
+    { label: 'Tank synergies', value: tank.depthBonusMeters }
+  ];
+
+  const luckLines: CastBreakdownLine[] = [
+    { label: lureName, value: lure?.luckLevels ?? 0 },
+    { label: 'Crafted tackle', value: craft.luckLevels },
+    { label: moon.name, value: moon.luckLevels },
+    { label: 'Museum', value: getMuseumLuckBonus(save.museumClaimed) },
+    { label: weather.name, value: weather.luckLevels },
+    { label: festival.name, value: festival.id === 'coral_spawning' ? 1 : 0 },
+    { label: 'Tank synergies', value: tank.luckLevels - (blessed ? 1 : 0) },
+    { label: 'Tide Blessing', value: blessed ? 1 : 0 }
+  ];
+
+  const roleLabel = [roles.hasActiveGuardian ? 'Guardian' : '', roles.balancedReef ? 'Balanced Reef' : '']
+    .filter(Boolean)
+    .join(' + ');
+  const roleFactor = roles.divePearlMult;
+  const blessFactor = blessed ? 1.25 : 1;
+  const pearlLines: CastBreakdownLine[] = [
+    { label: lureName, value: lure?.pearlMult ?? 1 },
+    { label: bob.name, value: bob.divePearlMult },
+    { label: 'Crafted tackle', value: craft.pearlMult },
+    { label: moon.name, value: moon.pearlMult },
+    { label: festival.name, value: festival.id === 'meteor_shower' ? 1.15 : 1 },
+    { label: 'Museum', value: 1 + museumPct / 100 },
+    { label: weather.name, value: weather.pearlMult },
+    // The tank factor is split into Blessing x roles x (synergies = exact remainder).
+    { label: 'Tank synergies', value: tank.pearlMult / (blessFactor * roleFactor) },
+    { label: 'Blessed', value: blessFactor },
+    { label: roleLabel || 'Reef roles', value: roleFactor }
+  ];
+
+  const poolLines: CastBreakdownLine[] = [
+    { label: 'Crafted tackle', value: craft.poolBonus },
+    { label: lureName, value: lure?.poolBonus ?? 0 },
+    { label: festival.name, value: festival.id === 'jelly_bloom' ? 1 : 0 },
+    { label: weather.name, value: weather.poolBonus },
+    { label: 'Tank synergies', value: tank.poolBonus - (blessed ? 1 : 0) },
+    { label: 'Tide Blessing', value: blessed ? 1 : 0 }
+  ];
+
+  const groups: CastBreakdownGroup[] = [
+    addGroup('line', 'Line depth', getEffectiveLineDepth(save, date), lineLines, 'm', 'Line'),
+    multGroup(mods.pearlMult, pearlLines)
+  ];
+  if (mods.luckLevels !== 0) groups.push(addGroup('luck', 'Luck', mods.luckLevels, luckLines, '', 'Luck +'));
+  if (mods.poolBonus !== 0) groups.push(addGroup('pools', 'Pearl pools', mods.poolBonus, poolLines, '', 'Pools +'));
+  return groups;
 }
 
 // ---------------------------------------------------------------------------
