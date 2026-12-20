@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tideglass-v5';
+const CACHE_NAME = 'tideglass-v7';
 const PRECACHE = ['./', './index.html', './icon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

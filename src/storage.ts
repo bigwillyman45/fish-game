@@ -1,3 +1,6 @@
+// Side-effect import: wires the tank->dive bonus provider into fishing.ts.
+// (Must be a separate import; ecosystem.ts stays function-body-only with storage.)
+import './data/ecosystem';
 import { createVisitorState, isMorph, VISITORS } from './data/hatchery';
 import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
@@ -55,6 +58,7 @@ import { isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
 import { ORDER_SLOTS, ensureOrders, isOrderKind } from './data/orders';
 import { EXPEDITION_ROUTE_MAP, MAX_EXPEDITIONS, isExpeditionRouteId } from './data/expeditions';
+import { REEF_GOAL_MAP } from './data/milestones';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { WeatherId } from './data/ocean';
 import type {
@@ -68,6 +72,7 @@ import type {
   FishInstance,
   LureId,
   OrderSlot,
+  PendingCastSpend,
   SaveState,
   SaveStats,
   TankId,
@@ -197,7 +202,11 @@ export function createDefaultSave(): SaveState {
     decorLayout: {},
     festivalTokens: 0,
     expeditions: [],
-    weatherSeen: []
+    weatherSeen: [],
+    waterQuality: 100,
+    tankCharge: 0,
+    oceanBreezeUntil: 0,
+    claimedGoals: []
   };
   ensureOrders(save);
   return save;
@@ -476,6 +485,26 @@ function sanitizeExpeditions(v: unknown, storedFish: FishInstance[]): Expedition
   return out;
 }
 
+/**
+ * Defensive migration for the in-progress cast marker. A single cast only ever spends 1 bait,
+ * 1 stamina, at most one known lure and at most one Tide Blessing charge, so anything outside
+ * that is clamped/dropped; old saves without the field sanitize to null.
+ */
+function sanitizePendingCast(v: unknown, now: number): PendingCastSpend | null {
+  if (!isObj(v)) return null;
+  if (typeof v.zoneId !== 'string' || !Object.hasOwn(ZONE_MAP, v.zoneId)) return null;
+  const spend: PendingCastSpend = {
+    zoneId: v.zoneId as ZoneId,
+    startedAt: int(v.startedAt, now, 0),
+    bait: int(v.bait, 0, 0, 1),
+    stamina: int(v.stamina, 0, 0, 1),
+    tideBlessing: v.tideBlessing === true
+  };
+  if (typeof v.lureId === 'string' && Object.hasOwn(LURE_MAP, v.lureId)) spend.lureId = v.lureId as LureId;
+  if (spend.bait <= 0 && spend.stamina <= 0 && !spend.lureId && !spend.tideBlessing) return null;
+  return spend;
+}
+
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
 export function seedSkillFromZones(zones: ZoneId[]): number {
   if (zones.includes('caldera')) return 375;
@@ -660,6 +689,13 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const expeditions = sanitizeExpeditions(p.expeditions, storedFish);
   const weatherSeen = idList(p.weatherSeen, isWeatherId) as WeatherId[];
 
+  // Tank Ecosystem (clamped defensively for legacy saves)
+  const waterQuality = num(p.waterQuality, 100, 40, 100);
+  const tankCharge = num(p.tankCharge, 0, 0, 100);
+  const oceanBreezeUntil = num(p.oceanBreezeUntil, 0, 0);
+  const claimedGoals = idList(p.claimedGoals, (id) => Object.hasOwn(REEF_GOAL_MAP, id));
+  const pendingCast = sanitizePendingCast(p.pendingCast, now);
+
   const discoveries = sanitizeDiscoveries(p.discoveries, now);
   const morphsDiscovered: SaveState['morphsDiscovered'] = {};
   for (const id of Object.keys(SPECIES_MAP)) {
@@ -707,6 +743,13 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     totalEarned += t.pearls;
     if (t.bait) bait = Math.min(MAX_BAIT_STOCK, bait + t.bait);
     if (t.lure) lures[t.lure] = (lures[t.lure] ?? 0) + (t.lureCount ?? 1);
+    // The Gold tier also promises the Champion Bobber + title, which come from the
+    // derby_champion achievement. Legacy saves may have finished Gold before that
+    // achievement existed (or before it was recorded), so grant it alongside the reward.
+    if (t.tier >= 3 && !achievements.derby_champion) {
+      achievements.derby_champion = now;
+      if (!ownedBobbers.includes('champion')) ownedBobbers.push('champion');
+    }
   }
 
   const result: SaveState = {
@@ -766,7 +809,12 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     decorLayout,
     festivalTokens,
     expeditions,
-    weatherSeen
+    weatherSeen,
+    waterQuality,
+    tankCharge,
+    oceanBreezeUntil,
+    claimedGoals,
+    ...(pendingCast ? { pendingCast } : {})
   };
   if (result.orders.length < ORDER_SLOTS) {
     if (result.orderSeq < result.orders.length) result.orderSeq = result.orders.length;
@@ -781,6 +829,8 @@ export interface LoadResult {
   offlineMinutes: number;
   /** Set when the stored save could not be read and was copied to a backup key. */
   backupKey?: string;
+  /** True only when no save existed in localStorage and a brand-new default profile was created. */
+  freshProfile?: boolean;
 }
 
 function backupRaw(raw: string): string | undefined {
@@ -801,7 +851,7 @@ export function loadSave(): LoadResult {
     return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0 };
   }
   if (!raw) {
-    return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0 };
+    return { state: createDefaultSave(), offlinePearls: 0, offlineMinutes: 0, freshProfile: true };
   }
 
   let merged: SaveState;
@@ -842,6 +892,20 @@ export function persistSave(state: SaveState): void {
   } catch {
     // Ignore
   }
+}
+
+/**
+ * Loads the save and, only on a brand-new profile (no stored save existed), writes the initial
+ * save immediately so the first-run state is durable before the player's first action or unload.
+ * Existing saves, corrupt-save backups and offline-progress anchors are untouched.
+ */
+export function loadAndPersistIfNew(): LoadResult {
+  const loaded = loadSave();
+  if (loaded.freshProfile) {
+    persistSave(loaded.state);
+    loaded.freshProfile = false;
+  }
+  return loaded;
 }
 
 export function clearSave(): SaveState {

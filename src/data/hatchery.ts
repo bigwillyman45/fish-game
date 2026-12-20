@@ -118,12 +118,12 @@ export function hatchEgg(save: SaveState, now: number, create: (id: string, size
 }
 
 export const VISITORS = [
-  { id: 'marina', name: 'Marina the Collector', icon: '✧', greeting: 'Every scale tells a story.' },
-  { id: 'pell', name: 'Old Pell the Painter', icon: '✎', greeting: 'I brought my watercolours.' },
-  { id: 'tavi', name: 'Tavi the Snorkeler', icon: '≈', greeting: 'The reef is quiet today.' },
-  { id: 'lumi', name: 'Lumi the Keeper', icon: '☼', greeting: 'The lighthouse can wait a minute.' },
-  { id: 'pip', name: 'Pip the Baker', icon: '♡', greeting: 'Just popping by while the dough rises.' },
-  { id: 'nell', name: 'Nell the Sailor', icon: '⚓', greeting: 'Good to be back in port!' }
+  { id: 'marina', name: 'Marina the Collector', shortName: 'Marina', icon: '✧', greeting: 'Every scale tells a story.' },
+  { id: 'pell', name: 'Old Pell the Painter', shortName: 'Pell', icon: '✎', greeting: 'I brought my watercolours.' },
+  { id: 'tavi', name: 'Tavi the Snorkeler', shortName: 'Tavi', icon: '≈', greeting: 'The reef is quiet today.' },
+  { id: 'lumi', name: 'Lumi the Keeper', shortName: 'Lumi', icon: '☼', greeting: 'The lighthouse can wait a minute.' },
+  { id: 'pip', name: 'Pip the Baker', shortName: 'Pip', icon: '♡', greeting: 'Just popping by while the dough rises.' },
+  { id: 'nell', name: 'Nell the Sailor', shortName: 'Nell', icon: '⚓', greeting: 'Good to be back in port!' }
 ];
 const requests = [
   ['show_rare', 35, 'Show me a Rare or better fish!'],

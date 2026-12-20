@@ -53,20 +53,23 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 - **Breeding:** named rares and festival fish cannot breed; legacy eggs are sanitized during migration/hatch.
 - **Endless:** requires Expert rank, Deep Trench unlocked, and skill >= 225.
 - **Aquarium pearl drops:** live drops must use the same multiplier stack as `calculateTankPearlRate` (decor x level x collection x museum).
-- **Derby rollover:** finished but unclaimed derby rewards auto-claim on load and weekly rollover.
-- **HUD render key:** `GameUI.render` compares stable state plus selected live ticks. Live updates must not reset a pending sell/donate confirmation or steal focus from a nickname input; nickname drafts survive sheet changes for blur auto-save.
+- **Derby rollover:** finished but unclaimed derby rewards auto-claim on load and weekly rollover; a Gold reward also grants the `derby_champion` achievement (Champion Bobber + title) on both load and live rollover.
+- **Toasts:** all player-facing messages go through `queueToast` (`ToastQueue`, 1.9 s FIFO spacing; idle fires immediately). Queue the main action message before `checkAchievements()` so the achievement toast follows instead of replacing it. `GameUI.showToast` removes any current toast, so do not call it directly next to an achievement check.
+- **Fresh profile persistence:** `loadSave()` is a pure read and sets `freshProfile` only when no save key existed. The `TideglassGame` constructor calls `loadAndPersistIfNew()`, which writes a brand-new default save once immediately; corrupt-save backups and unavailable storage must never be overwritten at load.
+- **Interrupted casts:** `beginCast` records `save.pendingCast` via `beginPendingCast` before spending bait/stamina/lure/Tide Blessing. `handleDiveFinished` clears it as its first statement for every ending, before rewards persist. On load the constructor calls `refundInterruptedCast` once: it returns exactly the recorded spend clamped to caps, grants no rewards, clears the marker and toasts what came back. `migrateSave` sanitizes the marker defensively; old saves omit it.
+- **HUD render key:** `GameUI.render` compares stable state plus selected live ticks. Live updates must not reset a pending sell/donate confirmation or steal focus from a nickname input; nickname drafts survive sheet changes for blur auto-save. Values that tick continuously without changing DOM structure (tank charge %, water clarity text, the pending-pearl Collect pill, the XP bar fill and bare-tank pearls) are patched in place by `updateLiveAquariumTimers` and must stay out of the rebuild key so a feeding burst never destroys the Feed fab or dock under the pointer. Only add a tick to the render key when it changes which elements exist (e.g. Tide Blessing ready, Clean suggestion, badges, hunger count).
 - **Service worker:** bump `CACHE_NAME` in `public/sw.js` when cached/precache behavior changes. Run `npm run build` after source changes so `dist/` stays in sync; the production build output is committed.
 - **Security posture:** dev/preview bind loopback, `index.html` has a strict CSP meta tag, the game makes zero third-party requests, and no secrets or API keys belong in the repo.
 
 ## Testing notes
 
-- `npm test` runs 16 Vitest files / 318 tests at the current revision. `npm run build` also runs `tsc --noEmit`.
-- Tests cover progression, economy, fishing, catalog, feeding/bonding, customization, storage migration, achievements, hatchery, ocean/weather/festivals, drops 4-6, dive smoke, and adviser regression cases.
+- `npm test` runs 25 Vitest files / 551 tests at the current revision. `npm run build` also runs `tsc --noEmit`.
+- Tests cover progression, economy, fishing, catalog, feeding/bonding, customization, storage migration, achievements, hatchery, ocean/weather/festivals, drops 4-6, dive smoke, adviser regression cases, ecosystem synergies, fish roles, tank role behaviours, UI clutter, dive juice, and the 2026-12-20 playtest regression files (`cozyLoopPolish`, `workerBFixes`, `batch1Fixes`, `batch2Fixes`).
 - For a production smoke check, run `npm run preview` and open <http://127.0.0.1:4173/>. A fresh save should show the Tank HUD with 10 pearls and 4 food, the Fish dock tab should open "Cast Your Line", and casting Shallow Reef should enter the dive with 0 console errors.
 - The dev server does not register the service worker; test install/offline behavior with `npm run preview` or another static host.
 
 ## Possible next steps
 
 - Drop 7 (Starlight Abyss, selective genetics, Museum gallery, weekly Endless mutators, ambient soundscape/music jukebox) is planned in [docs/roadmap.md](roadmap.md).
-- Smaller ideas: onboarding goal chain, extra accessibility polish, shareable photo cards, and further balance passes.
-- No known failing tests or open blockers.
+- Smaller ideas: onboarding goal chain, extra accessibility polish, shareable photo cards, and further balance passes; the prioritized list from the 2026-12-20 playtest is in [docs/playtest-2026-12-20.md](playtest-2026-12-20.md).
+- Open playtest follow-ups: decide O-5 (Endless vs Pearl Derby casts, Endless updraft depth branch) and fix O-8 (haul sheet DOM rebuild under live pearl ticks can eat a very fast tap). No known failing tests or blockers.

@@ -1,11 +1,14 @@
 import { ACHIEVEMENTS, type AchievementDef } from './data/achievements';
-import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES, SPECIES_MAP } from './data/catalog';
+import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES, SPECIES_MAP, getMaxLineDepth, getMaxStamina } from './data/catalog';
 import {
   DAILY_QUEST_MAP,
   DERBY_CASTS,
   JUNK_MAP,
+  LURE_MAP,
   RARE_MAP,
+  buildDiveModifiers,
   getDailyQuest,
+  getEquippedLureDef,
   getDateKey,
   getDerbyDiveScore,
   getDerbyTier,
@@ -34,9 +37,21 @@ import {
   type MuseumMilestone
 } from './data/ocean';
 import { isFishOnExpedition } from './data/expeditions';
+import { TANK_CHARGE_MAX, isTideBlessingReady } from './data/ecosystem';
 import { getAllOwnedFish, removeFishFromAllLocations } from './data/tanks';
 import type { AccessoryId, DyeId } from './data/customization';
-import type { DecorKind, DecorTapEffect, DiveResult, FishInstance, Rarity, SaveState } from './types';
+import type {
+  DecorKind,
+  DecorTapEffect,
+  DiveResult,
+  FishInstance,
+  LureId,
+  PendingCastSpend,
+  Rarity,
+  SaveState,
+  SupplyDef,
+  ZoneId
+} from './types';
 
 // ---------------------------------------------------------------------------
 // Skill-ups
@@ -574,4 +589,113 @@ export function buyFestivalOffer(
   if (offer.accessoryId) save.ownedAccessories.push(offer.accessoryId);
   save.stats.festivalPurchases = (save.stats.festivalPurchases ?? 0) + 1;
   return offer;
+}
+
+// ---------------------------------------------------------------------------
+// Tackle Shop supplies & Cast sheet line depth
+// ---------------------------------------------------------------------------
+
+export type SupplyPurchaseBlock = 'level' | 'pearls' | 'stamina_full' | 'bait_full' | 'food_full' | null;
+
+/**
+ * Why buying a Shop supply would be refused right now (null when the purchase can go through).
+ * A supply is blocked once the stock it refills is already at its cap, so pearls are never spent
+ * for nothing.
+ */
+export function getSupplyPurchaseBlock(
+  save: Pick<SaveState, 'level' | 'pearls' | 'bait' | 'food' | 'stamina' | 'upgrades'>,
+  def: SupplyDef
+): SupplyPurchaseBlock {
+  if (save.level < def.requiredLevel) return 'level';
+  if (save.pearls < def.cost) return 'pearls';
+  if (def.staminaGain && save.stamina >= getMaxStamina(save.upgrades.stamina)) return 'stamina_full';
+  if (def.baitGain && save.bait >= MAX_BAIT_STOCK) return 'bait_full';
+  if (def.foodGain && save.food >= MAX_FOOD_STOCK) return 'food_full';
+  return null;
+}
+
+/**
+ * Longest line the player can actually pay out right now: gear line depth plus every
+ * per-cast depth bonus (crafted tackle, weather, lure, tank synergies) — identical to the
+ * max line DiveScene derives at cast time.
+ */
+export function getEffectiveLineDepth(save: SaveState, date: Date = new Date()): number {
+  return getMaxLineDepth(save.upgrades.line) + (buildDiveModifiers(save, date).depthBonusMeters ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// Interrupted casts (reload/crash mid-dive)
+// ---------------------------------------------------------------------------
+
+/**
+ * Record the exact supplies a cast is about to spend, BEFORE beginCast deducts them.
+ * Returns null (and records nothing) when the save could not afford a cast.
+ */
+export function beginPendingCast(save: SaveState, zoneId: ZoneId, startedAt: number = Date.now()): PendingCastSpend | null {
+  if (!(save.bait > 0) || !(save.stamina > 0)) return null;
+  const lure = getEquippedLureDef(save);
+  const spend: PendingCastSpend = {
+    zoneId,
+    startedAt: Number.isFinite(startedAt) ? Math.max(0, Math.round(startedAt)) : Date.now(),
+    bait: 1,
+    stamina: 1,
+    tideBlessing: isTideBlessingReady(save)
+  };
+  if (lure) spend.lureId = lure.id;
+  save.pendingCast = spend;
+  return spend;
+}
+
+/** Clear the in-progress marker once a dive has ended legitimately (any outcome). */
+export function clearPendingCast(save: SaveState): boolean {
+  if (!save.pendingCast) return false;
+  save.pendingCast = null;
+  return true;
+}
+
+export interface InterruptedCastRefund {
+  bait: number;
+  stamina: number;
+  lureId: LureId | null;
+  tideBlessing: boolean;
+}
+
+/**
+ * Resolve an unfinished cast on load: return exactly what that cast spent (clamped to the
+ * current caps), grant no rewards, and clear the marker so it can only ever refund once.
+ * Returns what was returned, or null when no cast was pending.
+ */
+export function refundInterruptedCast(save: SaveState): InterruptedCastRefund | null {
+  const pending = save.pendingCast;
+  if (!pending) return null;
+  const beforeBait = Number.isFinite(save.bait) ? Math.max(0, save.bait) : 0;
+  const beforeStamina = Number.isFinite(save.stamina) ? Math.max(0, save.stamina) : 0;
+  const baitWanted = Math.max(0, Math.min(1, Math.floor(pending.bait) || 0));
+  const staminaWanted = Math.max(0, Math.min(1, Math.floor(pending.stamina) || 0));
+  save.bait = Math.min(MAX_BAIT_STOCK, beforeBait + baitWanted);
+  save.stamina = Math.min(getMaxStamina(save.upgrades?.stamina ?? 0), beforeStamina + staminaWanted);
+  let lureId: LureId | null = null;
+  if (pending.lureId && Object.hasOwn(LURE_MAP, pending.lureId)) {
+    lureId = pending.lureId;
+    if (!save.lures || typeof save.lures !== 'object') save.lures = {} as Record<LureId, number>;
+    const current = save.lures[lureId];
+    save.lures[lureId] = (typeof current === 'number' && Number.isFinite(current) ? Math.max(0, current) : 0) + 1;
+    // beginCast clears the selection when it consumes the last unit; hand the selection back too
+    // so the pre-cast loadout is restored exactly (only when nothing else is selected).
+    if (!save.selectedLure) save.selectedLure = lureId;
+  }
+  const tideBlessing = pending.tideBlessing === true;
+  if (tideBlessing) {
+    // consumeTideBlessing resets the charge to 0; hand the full charge back (clamped to max).
+    const raw = save.tankCharge;
+    const current = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
+    save.tankCharge = Math.min(TANK_CHARGE_MAX, current + TANK_CHARGE_MAX);
+  }
+  save.pendingCast = null;
+  return {
+    bait: save.bait - beforeBait,
+    stamina: save.stamina - beforeStamina,
+    lureId,
+    tideBlessing
+  };
 }

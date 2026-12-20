@@ -166,6 +166,37 @@ class CozyAudio {
   playEmpty(): void {
     this.tone(210, 150, 0.12, 'triangle', 0.055);
   }
+
+  playClean(): void {
+    // Bright turquoise sparkle sweep + rising bubbles
+    [659.25, 783.99, 987.77, 1318.5].forEach((n, i) => {
+      this.tone(n, n * 1.015, 0.2, i % 2 === 0 ? 'sine' : 'triangle', 0.055, i * 0.055);
+    });
+    this.tone(320, 620, 0.24, 'sine', 0.05, 0.02);
+  }
+
+  playBlessedCast(): void {
+    // Radiant golden-aqua chord + shimmering cast whoosh
+    this.tone(523.25, 1046.5, 0.28, 'sine', 0.07);
+    [659.25, 783.99, 987.77, 1318.5].forEach((n, i) => {
+      this.tone(n, n, 0.36, i % 2 === 0 ? 'sine' : 'triangle', 0.06, 0.08 + i * 0.055);
+    });
+  }
+
+  playNearMiss(): void {
+    // Quick swish + bright ping
+    this.tone(300, 880, 0.09, 'triangle', 0.055);
+    this.tone(1244.51, 1318.5, 0.16, 'sine', 0.06, 0.06);
+  }
+
+  playCombo(streak: number): void {
+    const safe = Math.max(2, Math.min(8, Math.floor(streak)));
+    const base = 587.33 * Math.pow(2, Math.min(4, safe - 2) / 12);
+    for (let i = 0; i < 3; i++) {
+      const freq = base * Math.pow(2, i / 6);
+      this.tone(freq, freq * 1.02, 0.2, i % 2 === 0 ? 'triangle' : 'sine', 0.06, i * 0.06);
+    }
+  }
 }
 
 export const audio = new CozyAudio();

@@ -114,6 +114,12 @@ interface DiveHazard {
   phase: number;
   radius: number;
   speed: number;
+  /** True once this hazard has granted its one-time near-miss dodge bonus. */
+  nearMissed?: boolean;
+  /** True while the hook is cleanly inside this hazard's near-miss band. */
+  nearPassActive?: boolean;
+  /** Previous frame's clean distance inside the band (to confirm a pass). */
+  nearMissPrevDist?: number;
 }
 
 export type PoolKind =
@@ -200,6 +206,8 @@ export interface DiveLiveStats {
   bossRounds: number;
   /** Seconds left on the current leviathan telegraph (0 when none). */
   bossTelegraphSec: number;
+  /** True when this dive was cast with a charged Tide Blessing. */
+  blessedDive: boolean;
 }
 
 export interface DiveStartOptions {
@@ -227,6 +235,7 @@ export class DiveScene {
   private phaseTimer = 0;
   private hitstopTimer = 0;
   private shakeTimer = 0;
+  private shakeAmp = 0;
   private flashAlpha = 0;
   private shieldFlashAlpha = 0;
 
@@ -299,6 +308,8 @@ export class DiveScene {
   private junkCatches: string[] = [];
 
   private catches: DiveCatchItem[] = [];
+  private catchStreak = 0;
+  private nearMissCount = 0;
   private pearlsCollected = 0;
   private discoveredSet = new Set<string>();
   private finished = false;
@@ -327,6 +338,7 @@ export class DiveScene {
     this.phaseTimer = 0.48;
     this.hitstopTimer = 0;
     this.shakeTimer = 0;
+    this.shakeAmp = 0;
     this.flashAlpha = 0;
     this.shieldFlashAlpha = 0;
     this.finished = false;
@@ -388,6 +400,8 @@ export class DiveScene {
     this.particles = [];
     this.walls = [];
     this.catches = [];
+    this.catchStreak = 0;
+    this.nearMissCount = 0;
     this.pearlsCollected = 0;
     this.discoveredSet = new Set([...Object.keys(save.discoveries), ...Object.keys(save.festivalCatches ?? {})]);
 
@@ -430,8 +444,15 @@ export class DiveScene {
         : null,
       bossStrikes: this.boss?.strikes ?? 0,
       bossRounds: this.boss?.round ?? 0,
-      bossTelegraphSec: this.boss && isBossTelegraph(this.boss) ? Math.max(0, this.boss.timer) : 0
+      bossTelegraphSec: this.boss && isBossTelegraph(this.boss) ? Math.max(0, this.boss.timer) : 0,
+      blessedDive: !!this.modifiers.blessedCast
     };
+  }
+
+  /** Queue a render-only screen shake (amplitude capped at 4px). */
+  private addShake(duration: number, amp: number): void {
+    this.shakeTimer = Math.max(this.shakeTimer, duration);
+    this.shakeAmp = Math.min(4, Math.max(this.shakeAmp, amp));
   }
 
   triggerTug(): void {
@@ -475,7 +496,7 @@ export class DiveScene {
     const dashTarget = Math.min(this.width - 28, Math.max(28, this.hookX + dir * 108));
     this.targetX = dashTarget;
     this.hookVx = dir * 640;
-    this.shakeTimer = Math.max(this.shakeTimer, 0.09);
+    this.addShake(0.09, 1.6);
 
     audio.playAbility();
     this.particles.push({
@@ -837,6 +858,8 @@ export class DiveScene {
       maxLife: 0.5,
       kind: 'ring'
     });
+    // Crisp radial ripple on pool trigger.
+    this.spawnRipple(pool.x, pool.y, '#ffffff', 10, 0.4);
     this.poolsTriggered += 1;
     audio.playBubble(1.3);
     const side = (): number => (Math.random() < 0.5 ? -1 : 1);
@@ -979,7 +1002,7 @@ export class DiveScene {
     if (this.phase !== 'descending') return;
     this.phase = 'reeling';
     this.reachedBottom = this.reachedBottom || reachedBottom;
-    this.shakeTimer = Math.max(this.shakeTimer, 0.14);
+    this.addShake(0.14, 2);
     audio.playReelFlip();
     if (reachedBottom) {
       this.spawnText(this.hookX, this.hookY - 18, 'MAX LINE!', '#ffe37a');
@@ -995,7 +1018,7 @@ export class DiveScene {
     this.snapReason = reason;
     this.snapLineTipY = this.hookY - 10;
     this.brokenHookVy = -70;
-    this.shakeTimer = 0.42;
+    this.addShake(0.42, 4);
     this.flashAlpha = 0.6;
     audio.playLineSnap();
     // The fight is over: stop the telegraph banner and boss bar.
@@ -1048,6 +1071,13 @@ export class DiveScene {
     });
     this.hitstopTimer = 0.048;
     audio.playCatch(f.species.rarity, f.isNew);
+    this.catchStreak += 1;
+    if (this.catchStreak >= 2) {
+      audio.playCombo(this.catchStreak);
+      this.spawnText(this.hookX, this.hookY - 34, `×${this.catchStreak} Streak!`, '#ffe37a');
+    }
+    // Crisp radial ripple on fish catch.
+    this.spawnRipple(f.x, f.y, '#ffffff', 9, 0.42);
     this.spawnBurst(
       f.x,
       f.y,
@@ -1087,6 +1117,7 @@ export class DiveScene {
     this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.4);
     this.shieldFlashAlpha = Math.max(0, this.shieldFlashAlpha - dt * 1.8);
     this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    if (this.shakeTimer <= 0) this.shakeAmp = 0;
     this.tugCooldown = Math.max(0, this.tugCooldown - dt);
     this.steadyCooldown = Math.max(0, this.steadyCooldown - dt);
     this.steadyActiveSec = Math.max(0, this.steadyActiveSec - dt);
@@ -1102,6 +1133,22 @@ export class DiveScene {
     const worldDt = this.steadyActiveSec > 0 ? dt * STEADY_TIME_SCALE : dt;
     this.updateEntities(worldDt);
     this.updateParticles(dt);
+
+    // Blessed Cast: sparkling golden-aqua trail particles around the hook.
+    if (this.modifiers.blessedCast && this.phase !== 'snapped' && this.phase !== 'surfaced' && Math.random() < 0.6) {
+      this.particles.push({
+        x: this.hookX + (Math.random() - 0.5) * 20,
+        y: this.hookY + 4 + Math.random() * 12,
+        vx: (Math.random() - 0.5) * 22,
+        vy: -10 - Math.random() * 24,
+        size: 1.8 + Math.random() * 2.4,
+        color: Math.random() < 0.5 ? '#ffe37a' : '#8ff7ff',
+        alpha: 0.82,
+        life: 0.5 + Math.random() * 0.35,
+        maxLife: 0.85,
+        kind: 'sparkle'
+      });
+    }
 
     // Phase state machine
     if (this.phase === 'casting') {
@@ -1147,7 +1194,10 @@ export class DiveScene {
           endless: this.endless || undefined,
           poolsTriggered: this.poolsTriggered,
           bonusTokens: this.bonusTokens || undefined,
-          weatherId: this.weatherId
+          weatherId: this.weatherId,
+          blessedCast: !!this.modifiers.blessedCast,
+          comboBonusPearls: 0,
+          nearMissCount: this.nearMissCount
         });
       }
       return;
@@ -1260,11 +1310,18 @@ export class DiveScene {
         this.finished = true;
         this.spawnSplash(this.hookX, 0, 14);
         const zone = ZONE_MAP[this.zoneId];
-        const bonusPearls = this.catches.length > 0
+        let bonusPearls = this.catches.length > 0
           ? Math.round(
               (this.reachedBottom ? 8 : 3) * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult
             )
           : 0;
+        // Catch streak bonus: computed once at surfacing and folded into bonusPearls.
+        let comboBonusPearls = 0;
+        if (this.catchStreak >= 2 && this.pearlsCollected > 0) {
+          const streakBonusPct = Math.min(0.25, (this.catchStreak - 1) * 0.05);
+          comboBonusPearls = Math.max(1, Math.round(this.pearlsCollected * streakBonusPct));
+          bonusPearls += comboBonusPearls;
+        }
         const catchXp = this.catches.reduce((sum, c) => sum + c.xpEarned, 0);
         const depthBonusXp = Math.round(this.maxDepthReached * 0.6);
         const totalXp = Math.round((catchXp + depthBonusXp) * (this.modifiers.xpMult ?? 1));
@@ -1286,7 +1343,10 @@ export class DiveScene {
           endless: this.endless || undefined,
           poolsTriggered: this.poolsTriggered,
           bonusTokens: this.bonusTokens || undefined,
-          weatherId: this.weatherId
+          weatherId: this.weatherId,
+          blessedCast: !!this.modifiers.blessedCast,
+          comboBonusPearls,
+          nearMissCount: this.nearMissCount
         });
         return;
       }
@@ -1316,7 +1376,7 @@ export class DiveScene {
       if (this.phase === 'descending' && shouldBossAwaken(this.hookY, this.maxLinePx) && awakenBoss(boss)) {
         this.bossBanner = 2.2;
         this.bossX = this.hookX < this.width * 0.5 ? this.width * 0.7 : this.width * 0.3;
-        this.shakeTimer = Math.max(this.shakeTimer, 0.3);
+        this.addShake(0.3, 2.8);
         audio.playReelFlip();
         this.spawnText(this.width * 0.5, this.hookY + 120, `${def.name} stirs...`, '#ff9fb2');
       }
@@ -1346,7 +1406,7 @@ export class DiveScene {
     const def = this.bossDef;
     if (!step || !boss || !def) return;
     if (step.type === 'telegraph') {
-      this.shakeTimer = Math.max(this.shakeTimer, 0.22);
+      this.addShake(0.22, 2.4);
       this.flashAlpha = Math.max(this.flashAlpha, 0.18);
       audio.playReelFlip();
       this.spawnText(this.hookX, this.hookY - 26, 'LEVIATHAN LUNGES - TUG!', '#ff8fa6');
@@ -1354,7 +1414,8 @@ export class DiveScene {
     }
     const round = Math.min(BOSS_ROUNDS, boss.round);
     if (step.hit) {
-      this.shakeTimer = Math.max(this.shakeTimer, 0.16);
+      // Leviathan parry lands a crisp render-only micro shake.
+      this.addShake(0.2, 3.2);
       audio.playAbility();
       this.particles.push({
         x: this.hookX,
@@ -1378,6 +1439,8 @@ export class DiveScene {
         const lostCatch = this.catches.pop();
         if (lost && lostCatch?.isNew) this.discoveredSet.delete(lostCatch.speciesId);
         if (lost) {
+          // A knocked-off fish never inflates the landed catch streak.
+          this.catchStreak = Math.max(0, this.catchStreak - 1);
           this.spawnSplash(this.hookX, this.hookY + 16, 8);
           this.spawnText(this.hookX, this.hookY + 30, `${lost.species.name} slipped off!`, '#ffd9a0');
         }
@@ -1483,7 +1546,7 @@ export class DiveScene {
             this.shieldBlocksUsed += 1;
             this.invulnTimer = INVULN_AFTER_BLOCK_SEC;
             this.hitstopTimer = 0.055;
-            this.shakeTimer = Math.max(this.shakeTimer, 0.24);
+            this.addShake(0.24, 3);
             this.shieldFlashAlpha = 0.34;
             audio.playShieldBlock();
             this.particles.push({
@@ -1517,6 +1580,51 @@ export class DiveScene {
           this.triggerLineSnap(label);
           return;
         }
+      }
+    }
+
+    // 1b. Near-miss dodges: resolved AFTER collision checks, so a hazard that was
+    // shield-blocked, destroyed or snapped the line can never award a bonus.
+    // Skipped while invulnerable and for inactive (dormant/telegraphing) plumes.
+    if (this.invulnTimer <= 0 && this.phase !== 'snapped' && this.phase !== 'surfaced') {
+      for (const hz of this.hazards) {
+        if (hz.nearMissed) continue;
+        const active = hz.kind !== 'plume' || getPlumeStage(hz.phase) === 'erupting';
+        if (!active) {
+          hz.nearPassActive = false;
+          hz.nearMissPrevDist = undefined;
+          continue;
+        }
+        const hitDist = hz.radius * this.modifiers.hazardRadiusMult + hookR - 2;
+        const bandMax = hitDist + 22;
+        const d = Math.hypot(hz.x - this.hookX, hz.y - this.hookY);
+        if (d < hitDist) {
+          // Too close for a clean pass (should only be reached via edge cases).
+          hz.nearPassActive = false;
+          hz.nearMissPrevDist = undefined;
+        } else if (d <= bandMax) {
+          const prev = hz.nearMissPrevDist;
+          if (hz.nearPassActive && prev !== undefined && d > prev + 0.01) {
+            // Closest approach was clean and the hook is now moving away: confirmed!
+            hz.nearPassActive = false;
+            hz.nearMissPrevDist = undefined;
+            this.awardNearMiss(hz);
+          } else {
+            hz.nearPassActive = true;
+            hz.nearMissPrevDist = d;
+          }
+        } else {
+          // Cleanly exited the near-miss band outward without colliding.
+          const wasClean = hz.nearPassActive;
+          hz.nearPassActive = false;
+          hz.nearMissPrevDist = undefined;
+          if (wasClean) this.awardNearMiss(hz);
+        }
+      }
+    } else {
+      for (const hz of this.hazards) {
+        hz.nearPassActive = false;
+        hz.nearMissPrevDist = undefined;
       }
     }
 
@@ -1650,6 +1758,37 @@ export class DiveScene {
     });
   }
 
+  /** Crisp radial ripple ring particle. */
+  private spawnRipple(x: number, y: number, color: string, size = 8, life = 0.42): void {
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size,
+      color,
+      alpha: 0.9,
+      life,
+      maxLife: life,
+      kind: 'ring'
+    });
+  }
+
+  /** Award the one-time near-miss dodge bonus for a hazard passed cleanly. */
+  private awardNearMiss(hz: DiveHazard): void {
+    if (hz.nearMissed) return;
+    hz.nearMissed = true;
+    this.nearMissCount += 1;
+    this.pearlsCollected += 2;
+    const mx = (hz.x + this.hookX) * 0.5;
+    const my = (hz.y + this.hookY) * 0.5;
+    audio.playNearMiss();
+    this.spawnBurst(mx, my, '#bff8ff', 10);
+    this.spawnBurst(hz.x, hz.y, '#ffffff', 4);
+    this.spawnRipple(this.hookX, this.hookY, '#bff8ff', 10, 0.36);
+    this.spawnText(this.hookX, this.hookY - 24, 'Close! +2', '#bff8ff');
+  }
+
   render(ctx: CanvasRenderingContext2D): void {
     const w = this.width;
     const h = this.height;
@@ -1658,9 +1797,10 @@ export class DiveScene {
     const depthFrac = Math.max(0, Math.min(1, this.cameraY / (zone.maxDepthMeters * PX_PER_METER)));
 
     ctx.save();
-    if (this.shakeTimer > 0) {
-      const mag = this.shakeTimer * 22;
-      ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    // Render-only micro screen shake: never mutates simulation coordinates.
+    if (this.shakeTimer > 0 && this.shakeAmp > 0) {
+      const mag = Math.min(4, (this.shakeAmp * Math.min(1, this.shakeTimer / 0.16)));
+      ctx.translate((Math.random() - 0.5) * 2 * mag, (Math.random() - 0.5) * 2 * mag);
     }
 
     // 1. Water column background
@@ -2413,6 +2553,44 @@ export class DiveScene {
       ctx.rotate(Math.max(-0.32, Math.min(0.32, -this.hookVx * 0.0012)));
       if (this.invulnTimer > 0) {
         ctx.globalAlpha = 0.62 + 0.38 * Math.sin(this.time * 36);
+      }
+    }
+
+    // Blessed Cast: radiant golden-aqua halo ring + orbiting sparkles around the hook
+    if (this.modifiers.blessedCast && this.phase !== 'snapped') {
+      const bp = 1 + Math.sin(this.time * 5.2) * 0.08;
+      const halo = ctx.createRadialGradient(0, 2, 8, 0, 2, 36 * bp);
+      halo.addColorStop(0, 'rgba(255, 248, 208, 0.06)');
+      halo.addColorStop(0.55, 'rgba(255, 227, 122, 0.28)');
+      halo.addColorStop(0.82, 'rgba(140, 247, 255, 0.2)');
+      halo.addColorStop(1, 'rgba(140, 247, 255, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 2, 36 * bp, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 236, 150, 0.86)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 2, 29 * bp, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(150, 248, 255, 0.76)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([9, 7]);
+      ctx.lineDashOffset = -this.time * 18;
+      ctx.beginPath();
+      ctx.arc(0, 2, 33.5 * bp, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (let i = 0; i < 5; i++) {
+        const a = this.time * 2.6 + i * ((Math.PI * 2) / 5);
+        const r = 30 + Math.sin(this.time * 4 + i) * 2.4;
+        ctx.fillStyle = i % 2 === 0 ? '#fff3b0' : '#b8fbff';
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * r, 2 + Math.sin(a) * r, 1.8 + (i % 2) * 0.7, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 

@@ -92,7 +92,7 @@ describe('Coral Cathedral', () => {
   it('has 6 species (2 common, 2 uncommon, 1 rare, 1 mythic) rising from 0.05 to 0.62', () => {
     const list = getZoneSpecies('cathedral');
     expect(list).toHaveLength(6);
-    expect(SPECIES).toHaveLength(32);
+    expect(SPECIES).toHaveLength(40);
     const by = (r: string) => list.filter((s) => s.rarity === r).length;
     expect([by('common'), by('uncommon'), by('rare'), by('mythic')]).toEqual([2, 2, 1, 1]);
     const mins = list.map((s) => s.diveDepthMin).sort((a, b) => a - b);

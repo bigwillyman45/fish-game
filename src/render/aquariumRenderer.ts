@@ -12,7 +12,16 @@ import {
   getDecorPearlMultiplier,
   getPlayerLevelPearlBonus
 } from '../data/catalog';
-import type { CompanionId, DecorDef, DecorTapResult, FishInstance, FishTrait, SaveState } from '../types';
+import type {
+  CompanionId,
+  DecorDef,
+  DecorTapResult,
+  FishInstance,
+  FishSpecies,
+  FishTrait,
+  SaveState,
+  TankRoleId
+} from '../types';
 import {
   getAutoCollectIntervalSec,
   getCompanionHungerDrainMult,
@@ -24,6 +33,14 @@ import { fishPearlBonus, type MorphId } from '../data/hatchery';
 import { getMuseumTankBonusPct, getOceanWeather, type WeatherId } from '../data/ocean';
 import { getDyedSpecies } from '../data/customization';
 import type { AccessoryId, DyeId } from '../data/customization';
+import {
+  COMPANION_BOND_XP,
+  evaluateTankSynergies,
+  getEcosystemHungerDrainMult,
+  getEcosystemPearlMultiplier,
+  isOceanBreezeActive
+} from '../data/ecosystem';
+import { getSpeciesTankRole } from '../data/fishRoles';
 import { drawFish } from './fishRenderer';
 
 interface SwimFish {
@@ -47,6 +64,14 @@ interface SwimFish {
   wanderTimer: number;
   targetX: number;
   targetY: number;
+  /** Per-fish active Tank Role timer (staggered by uid, paused while hungry). */
+  roleCooldown: number;
+  /** Orb reserved by a Pearl Diver fish while swooping in. */
+  harvesterTargetId: number | null;
+  /** Subtle Reef Sentinel protective shimmer timer. */
+  guardianShimmer: number;
+  /** Per-fish tap flare throttle (min 3s per guardian). */
+  guardianTapCooldown: number;
 }
 
 interface FoodFlake {
@@ -60,6 +85,7 @@ interface FoodFlake {
 }
 
 interface PearlOrb {
+  id: number;
   x: number;
   y: number;
   vy: number;
@@ -67,8 +93,24 @@ interface PearlOrb {
   value: number;
   radius: number;
   life: number;
+  age: number;
   golden: boolean;
+  reservedByUid?: string;
+  reserveUntil?: number;
 }
+
+interface ForageBubble {
+  id: number;
+  kind: 'bait' | 'food';
+  x: number;
+  y: number;
+  vy: number;
+  radius: number;
+  wobble: number;
+  life: number;
+}
+
+export type ForageBubbleKind = ForageBubble['kind'];
 
 interface Particle {
   x: number;
@@ -115,9 +157,53 @@ export interface AquariumCallbacks {
   onSelectDecor?: (decorId: string | null) => void;
   onMoveDecor?: (decorId: string, x: number) => void;
   onCompanionTapped?: (companionId: CompanionId) => void;
+  /** Called when a fish is petted; rewarded grants bond XP and maybe a gift. */
+  onFishPetted?: (fishUid: string) => { rewarded: boolean; bondGain: number; giftText?: string };
+  /** Called when rapid manual pearl pickups reach a combo; bonusPearls is credited once. */
+  onPearlCombo?: (comboCount: number, bonusPearls: number) => void;
+  /** Purifier role pulse: restore this much Water Clarity. */
+  onRoleWaterClean?: (amount: number) => void;
+  /** Tide Muse role pulse: add this much Tide Blessing charge. */
+  onRoleTideCharge?: (amount: number) => void;
+  /** Reef Scavenger Forage Bubble popped: grant reward and return its floating label. */
+  onForageBubblePopped?: (kind: ForageBubbleKind) => { label: string };
+  /** Shoal Mentor role pulse: bond every tankmate; returns how many tankmates bonded. */
+  onRoleMentorPulse?: (sourceUid: string) => number;
 }
 
 const SHELTER_KINDS = new Set(['driftwood', 'kelp', 'coral_fan', 'anemone', 'ruins', 'lantern_post']);
+
+// --- Specialist Reef Tank Role tuning -------------------------------------
+const ROLE_INTERVAL_SEC: Record<TankRoleId, number> = {
+  cleaner: 14,
+  harvester: 5,
+  beacon: 15,
+  forager: 45,
+  mentor: 18,
+  guardian: 3
+};
+const ROLE_FEEDBACK_GAP_SEC = 1.5;
+const GUARDIAN_TAP_THROTTLE_SEC = 3;
+const HARVESTER_RESERVE_SEC = 5;
+const HARVESTER_BONUS_RATE = 0.15;
+const ROLE_WATER_CLEAN_AMOUNT = 2.5;
+const ROLE_TIDE_CHARGE_AMOUNT = 3;
+// Settled pearl orbs: old enough AND resting slowly enough (midwater or on sand).
+const ORB_SETTLE_AGE_SEC = 1.5;
+const ORB_SETTLE_MAX_VY = 18;
+const FORAGE_MAX_BUBBLES = 2;
+const FORAGE_BUBBLE_RADIUS = 18;
+const FORAGE_BUBBLE_LIFE = 18;
+
+/** Stable 32-bit FNV-1a hash mapped to 0..1 for deterministic per-fish stagger. */
+function hashUnit(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) / 4294967296;
+}
 
 export class AquariumScene {
   private width = 390;
@@ -132,6 +218,12 @@ export class AquariumScene {
   private selectedUid: string | null = null;
   private pointerDown = false;
   private pointerMoved = false;
+  private activePointerId: number | null = null;
+  private pickedUpPearlThisGesture = false;
+  private pearlCombo = 0;
+  private pearlComboTimer = 0;
+  private cleanSweepTimer = 0;
+  private bondShimmerTimer = 0;
   private pointerDownX = 0;
   private pointerDownY = 0;
   private dragOffsetX = 0;
@@ -163,6 +255,19 @@ export class AquariumScene {
   private whale = { active: false, x: -120, y: 0.28, dir: 1 as 1 | -1, cooldown: 3.5, phase: 0, happyTimer: 0 };
   private whaleBubbleTimer = 0;
   private weatherOverride: WeatherId | null = null;
+
+  // --- Specialist Reef roles, Forage Bubbles & atomic orb claims ----------
+  private nextOrbId = 1;
+  private nextForageBubbleId = 1;
+  private forageBubbles: ForageBubble[] = [];
+  private forageSpawnCount = 0;
+  private harvesterBonusCarry = 0;
+  /** Tank-wide feedback gate so role texts/ripples never spam the canvas. */
+  private nextRoleFeedbackAt = 0;
+  /** Forage Bubble armed on pointerdown (popped on a clean tap). */
+  private armedBubbleId: number | null = null;
+  /** Latches a popped bubble so lifting never drops food on the same gesture. */
+  private consumedBubbleThisGesture = false;
 
   constructor(callbacks: AquariumCallbacks) {
     this.callbacks = callbacks;
@@ -233,10 +338,7 @@ export class AquariumScene {
   setArrangeMode(enabled: boolean): void {
     if (enabled === this.arrangeMode) return;
     this.arrangeMode = enabled;
-    this.pointerDown = false;
-    this.pointerMoved = false;
-    this.dragMoved = false;
-    this.dragOffsetX = 0;
+    this.handlePointerCancel();
     if (enabled) {
       if (this.selectedUid) {
         this.selectedUid = null;
@@ -258,13 +360,72 @@ export class AquariumScene {
   }
 
   resetTransientVisuals(): void {
+    this.handlePointerCancel();
     this.flakes = [];
     this.particles = [];
+    this.forageBubbles = [];
     this.selectedUid = null;
     this.selectedDecorId = null;
     this.draggingDecorId = null;
     this.dragDecorPreviewX = null;
     this.interestTimer = 0;
+    this.pearlCombo = 0;
+    this.pearlComboTimer = 0;
+    this.cleanSweepTimer = 0;
+    // Clear orb reservations & harvester swoops; per-UID role cooldowns are retained.
+    for (const orb of this.pearls) {
+      delete orb.reservedByUid;
+      delete orb.reserveUntil;
+    }
+    for (const s of this.swimmers) {
+      s.harvesterTargetId = null;
+    }
+    this.harvesterBonusCarry = 0;
+    this.nextRoleFeedbackAt = 0;
+    this.armedBubbleId = null;
+    this.consumedBubbleThisGesture = false;
+  }
+
+  /** Turquoise sparkle + rising bubble sweep across the glass, plus a happy hop for swimmers. */
+  cleanTankVisuals(): void {
+    this.cleanSweepTimer = 1.5;
+    for (const s of this.swimmers) {
+      s.happyTimer = Math.max(s.happyTimer, 1.8);
+      s.vy -= 26;
+    }
+    const count = 38;
+    for (let i = 0; i < count; i++) {
+      const x = ((i + 0.5) / count) * this.width + (Math.random() - 0.5) * 14;
+      const y = this.sandY() * (0.88 - ((i * 0.37) % 0.8));
+      const turquoise = i % 3 === 0 ? '#9ff7ef' : i % 3 === 1 ? '#c8fff8' : '#7ce8dc';
+      if (i % 4 === 0) {
+        this.particles.push({
+          x,
+          y,
+          vx: (Math.random() - 0.5) * 10,
+          vy: -34 - Math.random() * 40,
+          size: 2.2 + Math.random() * 3.4,
+          color: '#e8ffff',
+          alpha: 0.75,
+          life: 1.2 + Math.random() * 0.7,
+          maxLife: 1.9,
+          kind: 'bubble'
+        });
+      } else {
+        this.particles.push({
+          x,
+          y,
+          vx: (Math.random() - 0.5) * 16,
+          vy: -22 - Math.random() * 38,
+          size: 2 + Math.random() * 3,
+          color: turquoise,
+          alpha: 1,
+          life: 0.9 + Math.random() * 0.7,
+          maxLife: 1.6,
+          kind: 'sparkle'
+        });
+      }
+    }
   }
 
   /** Resolved decor x in pixels (live drag preview aware). */
@@ -304,6 +465,13 @@ export class AquariumScene {
         found.accessoryId = inst.accessoryId;
         found.trait = getFishTrait(inst);
         found.hunger = Math.max(0, Math.min(100, inst.hunger));
+        // Retain per-UID role cooldowns across syncs; only seed if missing.
+        if (typeof found.roleCooldown !== 'number' || !Number.isFinite(found.roleCooldown)) {
+          found.roleCooldown = this.seedRoleCooldown(inst.uid, getSpeciesTankRole(sp).id);
+        }
+        if (found.harvesterTargetId === undefined) found.harvesterTargetId = null;
+        if (typeof found.guardianShimmer !== 'number') found.guardianShimmer = 0;
+        if (typeof found.guardianTapCooldown !== 'number') found.guardianTapCooldown = 0;
         next.push(found);
       } else {
         const minY = this.topSafeY() + sp.depthPref[0] * usableH;
@@ -331,7 +499,11 @@ export class AquariumScene {
           hunger: Math.max(0, Math.min(100, inst.hunger)),
           wanderTimer: 1.2 + Math.random() * 2.4,
           targetX: 48 + Math.random() * Math.max(60, this.width - 96),
-          targetY: minY + Math.random() * Math.max(20, maxY - minY)
+          targetY: minY + Math.random() * Math.max(20, maxY - minY),
+          roleCooldown: this.seedRoleCooldown(inst.uid, getSpeciesTankRole(sp).id),
+          harvesterTargetId: null,
+          guardianShimmer: 0,
+          guardianTapCooldown: 0
         });
         this.spawnSparkles(x, y, sp.glowColor ?? '#9cf7ff', 6);
       }
@@ -343,6 +515,69 @@ export class AquariumScene {
     }
   }
 
+  /** Deterministic staggered first-activation timer so a shoal never fires in sync. */
+  private seedRoleCooldown(uid: string, roleId: TankRoleId): number {
+    const base = ROLE_INTERVAL_SEC[roleId] ?? ROLE_INTERVAL_SEC.mentor;
+    return base * (0.3 + 0.7 * hashUnit(`${roleId}:${uid}`));
+  }
+
+  private orbAge(orb: PearlOrb): number {
+    const age = typeof orb.age === 'number' && Number.isFinite(orb.age) ? orb.age : 0;
+    const life = typeof orb.life === 'number' && Number.isFinite(orb.life) ? orb.life : 0;
+    // `life` mirrors `age` for spawned orbs; the max also keeps legacy orbs compatible.
+    return Math.max(age, life);
+  }
+
+  /** An orb is settled when it has rested a beat AND slowed down (midwater or on sand). */
+  private isOrbSettled(orb: PearlOrb): boolean {
+    const vy = typeof orb.vy === 'number' && Number.isFinite(orb.vy) ? orb.vy : 0;
+    return this.orbAge(orb) >= ORB_SETTLE_AGE_SEC && Math.abs(vy) <= ORB_SETTLE_MAX_VY;
+  }
+
+  private isOrbReservedByOther(orb: PearlOrb, uid: string): boolean {
+    return !!orb.reservedByUid && orb.reservedByUid !== uid && (orb.reserveUntil ?? 0) > this.time;
+  }
+
+  /**
+   * Single atomic remove-before-credit helper for every orb path
+   * (manual pickup, Hermit Crab, Pearl Diver harvester, Collect All).
+   * Returns the removed orb, or null if it was already claimed.
+   */
+  private takeOrb(orb: PearlOrb): PearlOrb | null {
+    const idx = this.pearls.indexOf(orb);
+    if (idx < 0) return null;
+    this.pearls.splice(idx, 1);
+    return orb;
+  }
+
+  /** Emits one cozy tank-wide role pulse (floating text + ripple), rate-limited. */
+  private emitRoleFeedback(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    ripple = true
+  ): boolean {
+    if (this.time < this.nextRoleFeedbackAt) return false;
+    this.nextRoleFeedbackAt = this.time + ROLE_FEEDBACK_GAP_SEC;
+    this.spawnText(x, Math.max(this.topSafeY() + 14, y), text, color);
+    if (ripple) {
+      this.particles.push({
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        size: 14,
+        color,
+        alpha: 0.7,
+        life: 0.6,
+        maxLife: 0.6,
+        kind: 'ripple'
+      });
+    }
+    return true;
+  }
+
   getPendingPearls(): number {
     let sum = 0;
     for (const p of this.pearls) sum += p.value;
@@ -352,13 +587,15 @@ export class AquariumScene {
   collectAllPearls(): number {
     if (this.pearls.length === 0) return 0;
     let total = 0;
-    for (const p of this.pearls) {
-      total += p.value;
-      this.spawnSparkles(p.x, p.y, p.golden ? '#ffe37a' : '#d6faff', 5);
-      this.spawnText(p.x, p.y - 8, `+${p.value}`, p.golden ? '#ffe37a' : '#ffffff');
+    // Snapshot then atomically remove-before-credit every orb exactly once.
+    for (const p of [...this.pearls]) {
+      const taken = this.takeOrb(p);
+      if (!taken) continue;
+      total += taken.value;
+      this.spawnSparkles(taken.x, taken.y, taken.golden ? '#ffe37a' : '#d6faff', 5);
+      this.spawnText(taken.x, taken.y - 8, `+${taken.value}`, taken.golden ? '#ffe37a' : '#ffffff');
     }
-    this.pearls = [];
-    this.callbacks.onPendingChanged(0);
+    this.callbacks.onPendingChanged(this.getPendingPearls());
     this.callbacks.onCollectPearl(total);
     audio.playPearl(Math.min(5, Math.floor(total / 8)));
     return total;
@@ -416,9 +653,19 @@ export class AquariumScene {
     }
   }
 
-  handlePointerDown(x: number, y: number): void {
+  handlePointerDown(x: number, y: number, pointerId?: number): void {
+    if (pointerId !== undefined) {
+      if (this.activePointerId !== null && this.activePointerId !== pointerId) return;
+      this.activePointerId = pointerId;
+    } else if (this.arrangeMode && this.pointerDown) {
+      // Arrange mode grants exclusive pointer ownership to the first active pointer.
+      return;
+    }
     this.pointerDown = true;
     this.pointerMoved = false;
+    this.pickedUpPearlThisGesture = false;
+    this.consumedBubbleThisGesture = false;
+    this.armedBubbleId = null;
     this.dragMoved = false;
     this.pointerDownX = x;
     this.pointerDownY = y;
@@ -438,15 +685,26 @@ export class AquariumScene {
       return;
     }
 
-    // Immediately collect any pearl under finger
-    if (this.tryCollectPearlNear(x, y, 36)) return;
+    // Forage Bubbles take priority over the 36px pearl sweep on pointerdown:
+    // arm the bubble and wait for a clean tap (movement > 10px switches to swiping).
+    const bubble = this.findForageBubbleAt(x, y, FORAGE_BUBBLE_RADIUS + 12);
+    if (bubble) {
+      this.armedBubbleId = bubble.id;
+      return;
+    }
+
+    // Immediately collect any pearl under finger; latch so lifting never drops food.
+    if (this.tryCollectPearlNear(x, y, 36)) this.pickedUpPearlThisGesture = true;
   }
 
-  handlePointerMove(x: number, y: number): void {
+  handlePointerMove(x: number, y: number, pointerId?: number): void {
     if (!this.pointerDown) return;
+    if (pointerId !== undefined && this.activePointerId !== null && pointerId !== this.activePointerId) return;
     const totalDist = Math.hypot(x - this.pointerDownX, y - this.pointerDownY);
     if (totalDist > 10) {
       this.pointerMoved = true;
+      // Moving past the deadzone cancels a bubble arm and switches to swiping.
+      if (this.armedBubbleId !== null) this.armedBubbleId = null;
     }
     if (this.arrangeMode) {
       if (this.draggingDecorId) {
@@ -457,24 +715,102 @@ export class AquariumScene {
       }
       return;
     }
-    // Smooth swipe-to-collect pearls
-    this.tryCollectPearlNear(x, y, 42);
+    if (!this.pointerMoved) return;
+    // Swiping pops drifting Forage Bubbles cleanly and collects pearls.
+    if (this.tryPopForageBubbleNear(x, y, 32)) {
+      this.consumedBubbleThisGesture = true;
+    }
+    if (this.tryCollectPearlNear(x, y, 42)) this.pickedUpPearlThisGesture = true;
   }
 
-  handlePointerCancel(): void {
+  handlePointerCancel(pointerId?: number): void {
+    if (pointerId !== undefined && this.activePointerId !== null && pointerId !== this.activePointerId) return;
     this.pointerDown = false;
     this.pointerMoved = false;
+    this.activePointerId = null;
+    this.pickedUpPearlThisGesture = false;
+    this.armedBubbleId = null;
+    this.consumedBubbleThisGesture = false;
     this.draggingDecorId = null;
     this.dragDecorPreviewX = null;
     this.dragMoved = false;
     this.dragOffsetX = 0;
   }
 
-  handlePointerUp(x: number, y: number, save: SaveState): void {
+  // -------------------------------------------------------------------------
+  // Forage Bubbles (Reef Scavenger role)
+  // -------------------------------------------------------------------------
+
+  private findForageBubbleAt(x: number, y: number, radius: number): ForageBubble | null {
+    let best: ForageBubble | null = null;
+    let bestD = Infinity;
+    for (const b of this.forageBubbles) {
+      const d = Math.hypot(x - b.x, y - b.y);
+      if (d <= radius + b.radius && d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private removeForageBubble(id: number): ForageBubble | null {
+    const idx = this.forageBubbles.findIndex((b) => b.id === id);
+    if (idx < 0) return null;
+    const [b] = this.forageBubbles.splice(idx, 1);
+    return b;
+  }
+
+  private popForageBubble(bubble: ForageBubble): void {
+    const removed = this.removeForageBubble(bubble.id);
+    if (!removed) return;
+    const fallbackLabel = removed.kind === 'bait' ? '+1 🪱 Bait' : '+1 🥣 Food';
+    const result = this.callbacks.onForageBubblePopped?.(removed.kind);
+    const label = result?.label ?? fallbackLabel;
+    const color = removed.kind === 'bait' ? '#ffd9a8' : '#c8f7ff';
+    this.spawnSparkles(removed.x, removed.y, removed.kind === 'bait' ? '#ffcf8f' : '#d6fbff', 8);
+    this.particles.push({
+      x: removed.x,
+      y: removed.y,
+      vx: 0,
+      vy: 0,
+      size: removed.radius * 0.8,
+      color: '#f4ffff',
+      alpha: 0.8,
+      life: 0.45,
+      maxLife: 0.45,
+      kind: 'ripple'
+    });
+    this.spawnText(removed.x, removed.y - removed.radius - 6, label, color);
+    this.consumedBubbleThisGesture = true;
+  }
+
+  private tryPopForageBubbleNear(x: number, y: number, radius: number): boolean {
+    const bubble = this.findForageBubbleAt(x, y, radius);
+    if (!bubble) return false;
+    this.popForageBubble(bubble);
+    return true;
+  }
+
+  private tryPopArmedBubble(): boolean {
+    if (this.armedBubbleId === null) return false;
+    const id = this.armedBubbleId;
+    this.armedBubbleId = null;
+    const bubble = this.forageBubbles.find((b) => b.id === id);
+    if (!bubble) return false;
+    this.popForageBubble(bubble);
+    return true;
+  }
+
+  handlePointerUp(x: number, y: number, save: SaveState, pointerId?: number): void {
+    if (pointerId !== undefined && this.activePointerId !== null && pointerId !== this.activePointerId) return;
     this.lastSave = save;
     const wasTap = this.pointerDown && !this.pointerMoved;
     const wasDown = this.pointerDown;
+    const pickedUpThisGesture = this.pickedUpPearlThisGesture;
     this.pointerDown = false;
+    this.activePointerId = null;
+    this.pickedUpPearlThisGesture = false;
 
     if (this.arrangeMode) {
       if (!wasDown) return;
@@ -502,19 +838,32 @@ export class AquariumScene {
       this.interestTimer = 3.2;
     }
 
-    // Check pearl tap first
+    // Strict tap priority:
+    // Forage Bubble -> Pearl -> Fish -> Sand Companion -> Decor -> Whale
+    // -> Selection dismissal -> Empty-water food.
+    // 0. If this gesture already popped a bubble (or pops one now), latch the
+    // gesture so lifting never drops food.
+    if (this.consumedBubbleThisGesture) return;
+    if (this.tryPopArmedBubble()) return;
+    if (this.tryPopForageBubbleNear(x, y, 30)) return;
+
+    // 1. Pearl pickup: if this gesture already picked up a pearl (or picks one
+    // up now), consume the tap without dropping food.
+    if (pickedUpThisGesture) return;
     if (this.tryCollectPearlNear(x, y, 38)) return;
 
-    // Check fish tap
+    // 2. Shape-aware fish tap (elongated fish use wide ellipses; tall shapes use
+    // bell/tentacle or crown/tail bounds instead of a hardcoded 42px circle).
     let hit: SwimFish | null = null;
-    let bestDist = 42;
+    let bestScore = Infinity;
     for (const f of this.swimmers) {
       const sp = SPECIES_MAP[f.speciesId];
       if (!sp) continue;
-      const d = Math.hypot(x - f.x, y - f.y);
-      const rad = Math.max(30, sp.baseSize * f.sizeFactor * 1.35);
-      if (d < rad && d < bestDist) {
-        bestDist = d;
+      if (!this.isPointOnFish(x, y, f, sp)) continue;
+      const r = Math.max(14, sp.baseSize * f.sizeFactor);
+      const score = Math.hypot(x - f.x, y - f.y) / r;
+      if (score < bestScore) {
+        bestScore = score;
         hit = f;
       }
     }
@@ -524,6 +873,19 @@ export class AquariumScene {
       hit.vy -= 36;
       hit.vx += (Math.random() < 0.5 ? -1 : 1) * 28;
       this.selectedUid = hit.uid;
+
+      // Reef Sentinel: throttled spine-flare ripple + protective shimmer on tap.
+      const tappedRole = getSpeciesTankRole(SPECIES_MAP[hit.speciesId] ?? hit.speciesId);
+      if (
+        tappedRole.id === 'guardian' &&
+        hit.guardianTapCooldown <= 0 &&
+        hit.hunger >= HUNGRY_THRESHOLD
+      ) {
+        hit.guardianTapCooldown = GUARDIAN_TAP_THROTTLE_SEC;
+        hit.guardianShimmer = 2.4;
+        hit.happyTimer = Math.max(hit.happyTimer, 2.4);
+        this.emitRoleFeedback(hit.x, hit.y - 42, '🛡️', '#c7d6ff', true);
+      }
       const glow = SPECIES_MAP[hit.speciesId]?.glowColor ?? '#ffffff';
       switch (hit.trait) {
         case 'curious':
@@ -579,6 +941,16 @@ export class AquariumScene {
           audio.playBubble(0.8);
           break;
       }
+      const pet = this.callbacks.onFishPetted?.(hit.uid);
+      if (pet?.rewarded) {
+        this.spawnText(hit.x, hit.y - 44, `+${pet.bondGain} \u2665`, '#ffb3c6');
+        if (pet.giftText) {
+          this.spawnText(hit.x, hit.y - 62, pet.giftText, '#ffe37a');
+        }
+        this.spawnHeart(hit.x - 9, hit.y - 30);
+        this.spawnHeart(hit.x + 10, hit.y - 24);
+        this.spawnSparkles(hit.x, hit.y, '#ffd6e4', 7);
+      }
       const inst = save.tankFish.find((i) => i.uid === hit!.uid) ?? null;
       this.callbacks.onSelectFish(inst);
       return;
@@ -593,13 +965,124 @@ export class AquariumScene {
     // Deep backdrop companion (whale calf swims behind decor & fish)
     if (this.tryTapDeepCompanion(x, y, save)) return;
 
-    // Clear fish selection and drop cozy food flakes!
+    // 6. If a fish was selected, this tap only clears the selection (no food drop).
     if (this.selectedUid) {
       this.selectedUid = null;
       this.callbacks.onSelectFish(null);
+      return;
     }
+
+    // 7. Empty water with no selection: drop cozy food flakes!
     if (y > this.topSafeY() - 24 && y < this.sandY()) {
       this.dropFoodAt(x, y);
+    }
+  }
+
+  /** Shape-aware tap hit test so long/tall fish never clip against a 42px circle. */
+  private isPointOnFish(x: number, y: number, f: SwimFish, sp: FishSpecies): boolean {
+    const r = Math.max(sp.baseSize * f.sizeFactor, 16);
+    const dx = x - f.x;
+    const dy = y - f.y;
+    const inEllipse = (cx: number, cy: number, rx: number, ry: number): boolean => {
+      const ux = (dx - cx) / rx;
+      const uy = (dy - cy) / ry;
+      return ux * ux + uy * uy <= 1;
+    };
+    switch (sp.shape) {
+      case 'eel':
+      case 'dragon':
+        // Elongated horizontal ribbon / leafy dragon.
+        return inEllipse(0, 0, r * 1.22, r * 0.66) || Math.hypot(dx, dy) <= Math.max(28, r * 0.55);
+      case 'jellyfish':
+        // Bell dome + trailing tentacle column.
+        if (inEllipse(0, -r * 0.28, r * 0.84, r * 0.54)) return true;
+        if (Math.abs(dx) <= r * 0.74 && dy >= -r * 0.04 && dy <= r * 1.25) return true;
+        return Math.hypot(dx, dy) <= Math.max(28, r * 0.7);
+      case 'seahorse':
+        // Tall head + curled tail column.
+        return inEllipse(0.1 * r, -0.05 * r, r * 0.56, r * 1.08) || Math.hypot(dx, dy) <= Math.max(28, r * 0.6);
+      case 'nautilus':
+        // Spiral shell + peeking hood/tentacles.
+        return inEllipse(-0.08 * r, -0.08 * r, r * 0.92, r * 0.8) || inEllipse(0.52 * r, 0.26 * r, r * 0.6, r * 0.42);
+      case 'lionfish':
+        // Plump body + flared feather-spine crown.
+        if (inEllipse(0.14 * r, 0.04 * r, r * 0.98, r * 0.68)) return true;
+        return dx >= -r * 1.05 && dx <= r * 0.55 && dy >= -r * 1.25 && dy <= r * 0.12;
+      case 'koi':
+        // Plump carp + trailing forked tail.
+        return inEllipse(0.04 * r, 0.02 * r, r * 1.14, r * 0.74) || inEllipse(-0.86 * r, 0.03 * r, r * 0.56, r * 0.54);
+      case 'ray':
+        return inEllipse(0.1 * r, 0, r * 1.15, r * 0.88);
+      case 'octopus':
+        return inEllipse(-0.06 * r, 0.06 * r, r * 0.86, r * 1.0);
+      case 'turtle':
+        return inEllipse(0.12 * r, -0.02 * r, r * 1.08, r * 0.7);
+      case 'sleek':
+        return inEllipse(0, 0, r * 1.28, r * 0.62);
+      default:
+        return inEllipse(0, 0, r * 1.08, r * 0.84);
+    }
+  }
+
+  /** Horizontal swim margin from tank edges, shaped to the fish silhouette. */
+  private swimHalfWidth(sp: FishSpecies, r: number): number {
+    switch (sp.shape) {
+      case 'eel':
+        return Math.max(42, r * 1.2);
+      case 'dragon':
+        return Math.max(40, r * 1.22);
+      case 'lionfish':
+        return Math.max(34, r * 0.98);
+      case 'koi':
+        return Math.max(34, r * 1.02);
+      case 'jellyfish':
+        return Math.max(30, r * 0.84);
+      case 'nautilus':
+        return Math.max(30, r * 0.88);
+      case 'sleek':
+        return Math.max(34, r * 1.1);
+      case 'octopus':
+        return Math.max(30, r * 0.86);
+      case 'turtle':
+        return Math.max(32, r * 0.9);
+      default:
+        return Math.max(30, r);
+    }
+  }
+
+  /** Minimum distance above the sandbed so trailing tails/tentacles never sink into sand. */
+  private swimBottomPad(sp: FishSpecies, r: number): number {
+    switch (sp.shape) {
+      case 'jellyfish':
+        return Math.max(30, r * 1.16);
+      case 'eel':
+        return Math.max(28, r * 0.58);
+      case 'nautilus':
+        return Math.max(28, r * 0.78);
+      case 'koi':
+        return Math.max(28, r * 0.82);
+      case 'lionfish':
+        return Math.max(28, r * 0.94);
+      case 'seahorse':
+        return Math.max(28, r * 0.92);
+      case 'octopus':
+        return Math.max(28, r * 0.72);
+      default:
+        return 26;
+    }
+  }
+
+  /** Extra headroom below the HUD surface for tall shapes. */
+  private swimTopPad(sp: FishSpecies, r: number): number {
+    switch (sp.shape) {
+      case 'jellyfish':
+        return r * 0.72;
+      case 'lionfish':
+        return r * 0.95;
+      case 'seahorse':
+        return r * 0.75;
+      default:
+        return 0;
     }
   }
 
@@ -800,29 +1283,47 @@ export class AquariumScene {
     this.selectedUid = null;
   }
 
-  private tryCollectPearlNear(x: number, y: number, radius: number): boolean {
+  private tryCollectPearlNear(x: number, y: number, radius: number, automatic = false): boolean {
     let collected = 0;
     let lastX = x;
     let lastY = y;
     let anyGold = false;
-    const keep: PearlOrb[] = [];
-    for (const p of this.pearls) {
-      if (Math.hypot(x - p.x, y - p.y) <= radius + p.radius) {
-        collected += p.value;
-        lastX = p.x;
-        lastY = p.y;
-        if (p.golden) anyGold = true;
-        this.spawnSparkles(p.x, p.y, p.golden ? '#ffe37a' : '#e0faff', 6);
-        this.spawnText(p.x, p.y - 10, `+${p.value}`, p.golden ? '#ffe37a' : '#ffffff');
-      } else {
-        keep.push(p);
+    // Snapshot, then atomically remove-before-credit each matched orb. Manual
+    // pickups deliberately preempt any active Harvester reservation.
+    for (const p of [...this.pearls]) {
+      if (Math.hypot(x - p.x, y - p.y) > radius + p.radius) continue;
+      const taken = this.takeOrb(p);
+      if (!taken) continue;
+      for (const s of this.swimmers) {
+        if (s.harvesterTargetId === taken.id) s.harvesterTargetId = null;
       }
+      collected += taken.value;
+      lastX = taken.x;
+      lastY = taken.y;
+      if (taken.golden) anyGold = true;
+      this.spawnSparkles(taken.x, taken.y, taken.golden ? '#ffe37a' : '#e0faff', 6);
+      this.spawnText(taken.x, taken.y - 10, `+${taken.value}`, taken.golden ? '#ffe37a' : '#ffffff');
     }
     if (collected > 0) {
-      this.pearls = keep;
       this.callbacks.onPendingChanged(this.getPendingPearls());
       this.callbacks.onCollectPearl(collected);
-      audio.playPearl(anyGold ? 4 : Math.floor(Math.random() * 4));
+      if (!automatic) {
+        this.pickedUpPearlThisGesture = true;
+        if (this.pearlComboTimer <= 0) this.pearlCombo = 0;
+        this.pearlCombo += 1;
+        this.pearlComboTimer = 1.6;
+        if (this.pearlCombo >= 3) {
+          const combo = this.pearlCombo;
+          const bonus = Math.max(1, Math.round(collected * Math.min(0.25, 0.1 + (combo - 3) * 0.05)));
+          this.callbacks.onPearlCombo?.(combo, bonus);
+          audio.playPearl(combo);
+          this.spawnText(lastX, lastY - 28, `×${combo} Combo!`, '#ffe37a');
+        } else {
+          audio.playPearl(anyGold ? 4 : Math.floor(Math.random() * 4));
+        }
+      } else {
+        audio.playPearl(anyGold ? 4 : Math.floor(Math.random() * 4));
+      }
       this.particles.push({
         x: lastX,
         y: lastY,
@@ -844,16 +1345,30 @@ export class AquariumScene {
     this.lastSave = save;
     this.time += dt;
     this.interestTimer = Math.max(0, this.interestTimer - dt);
-    const hungerDrainMult = getCompanionHungerDrainMult(save.activeCompanions);
+    if (this.pearlComboTimer > 0) {
+      this.pearlComboTimer -= dt;
+      if (this.pearlComboTimer <= 0) this.pearlCombo = 0;
+    }
+    this.cleanSweepTimer = Math.max(0, this.cleanSweepTimer - dt);
+    const hungerDrainMult =
+      getCompanionHungerDrainMult(save.activeCompanions) * getEcosystemHungerDrainMult(save);
+    const schooling = evaluateTankSynergies(save).activeIds.includes('schooling');
     const sandTop = this.sandY();
     const topY = this.topSafeY();
     const usableH = Math.max(120, sandTop - topY - 40);
     const decorMult = getDecorPearlMultiplier(save.activeDecor);
     const levelMult = getPlayerLevelPearlBonus(save.level);
-    // Live drops use the same multiplier stack as calculateTankPearlRate (decor, level, collection, museum).
+    // Live drops use the same multiplier stack as calculateEffectiveTankPearlRate
+    // (decor, level, collection, museum, companions, then ecosystem once).
     const collectionMult = getCollectionPearlMultiplier(save.discoveries);
     const museumMult = 1 + getMuseumTankBonusPct(save.museumClaimed) / 100;
-    const pearlMult = decorMult * levelMult * collectionMult * museumMult * getCompanionPearlMultiplier(save.activeCompanions);
+    const pearlMult =
+      decorMult *
+      levelMult *
+      collectionMult *
+      museumMult *
+      getCompanionPearlMultiplier(save.activeCompanions) *
+      getEcosystemPearlMultiplier(save);
     const fishMap = new Map<string, FishInstance>();
     for (const inst of save.tankFish) {
       fishMap.set(inst.uid, inst);
@@ -929,6 +1444,19 @@ export class AquariumScene {
       }
     }
 
+    // Drifting Forage Bubbles (max 2, popped by tap/swipe, expire gently)
+    for (let i = this.forageBubbles.length - 1; i >= 0; i--) {
+      const b = this.forageBubbles[i];
+      b.life -= dt;
+      b.wobble += dt * 2.2;
+      b.x += Math.sin(b.wobble) * 11 * dt;
+      b.y += b.vy * dt;
+      b.x = Math.min(this.width - b.radius - 6, Math.max(b.radius + 6, b.x));
+      if (b.life <= 0 || b.y < topY + b.radius + 22) {
+        this.forageBubbles.splice(i, 1);
+      }
+    }
+
     // Passive pearl drop check
     this.passiveTimer += dt;
     if (this.passiveTimer >= 1) {
@@ -976,12 +1504,42 @@ export class AquariumScene {
       s.happyTimer = Math.max(0, s.happyTimer - dt);
       s.hungerTimer = Math.max(0, s.hungerTimer - dt);
 
-      // Seek nearest food flake if any
+      const r = sp.baseSize * s.sizeFactor;
+      const roleId = getSpeciesTankRole(sp).id;
+
+      // Active Tank Role pulses: staggered per fish, paused while hungry.
+      this.updateFishRole(dt, save, s, r, roleId, isHungry);
+
+      // Pearl Diver swoop override: glide straight toward its reserved orb.
+      let harvestOrb: PearlOrb | null = null;
+      if (s.harvesterTargetId !== null) {
+        const candidate = this.pearls.find((o) => o.id === s.harvesterTargetId) ?? null;
+        if (
+          candidate &&
+          candidate.reservedByUid === s.uid &&
+          (candidate.reserveUntil ?? 0) > this.time &&
+          !isHungry
+        ) {
+          harvestOrb = candidate;
+        } else {
+          if (candidate && candidate.reservedByUid === s.uid) {
+            delete candidate.reservedByUid;
+            delete candidate.reserveUntil;
+          }
+          s.harvesterTargetId = null;
+        }
+      }
+      const seekingHarvest = harvestOrb !== null;
+
+      // Seek nearest food flake if any (Pearl Diver swoop takes priority)
       let targetX = s.targetX;
       let targetY = s.targetY;
       let seekingFood = false;
       let foodIdx = -1;
-      if (this.flakes.length > 0) {
+      if (harvestOrb) {
+        targetX = harvestOrb.x;
+        targetY = harvestOrb.y;
+      } else if (this.flakes.length > 0) {
         let best = (isHungry ? 280 : 240) + (s.trait === 'curious' ? 70 : 0);
         for (let i = 0; i < this.flakes.length; i++) {
           const fl = this.flakes[i];
@@ -996,14 +1554,31 @@ export class AquariumScene {
         }
       }
 
-      if (!seekingFood) {
+      const padX = this.swimHalfWidth(sp, r);
+      const bottomPad = this.swimBottomPad(sp, r);
+      const topPad = this.swimTopPad(sp, r);
+
+      if (!seekingFood && !seekingHarvest) {
         s.wanderTimer -= dt;
         const distToTarget = Math.hypot(s.targetX - s.x, s.targetY - s.y);
         if (s.wanderTimer <= 0 || distToTarget < 28) {
-          const minY = topY + sp.depthPref[0] * usableH;
-          const maxY = topY + sp.depthPref[1] * usableH;
-          s.targetX = 46 + Math.random() * Math.max(60, this.width - 92);
-          s.targetY = minY + Math.random() * Math.max(20, maxY - minY);
+          const minY = Math.min(sandTop - bottomPad - 8, topY + topPad + sp.depthPref[0] * usableH);
+          const maxY = Math.max(
+            minY + 16,
+            Math.min(sandTop - bottomPad, topY + topPad + sp.depthPref[1] * usableH)
+          );
+          s.targetX = padX + 10 + Math.random() * Math.max(20, this.width - (padX + 10) * 2);
+          s.targetY = minY + Math.random() * Math.max(10, maxY - minY);
+          // Eels weave horizontally near mid/lower water.
+          if (sp.shape === 'eel') {
+            const eelMinY = Math.min(sandTop - bottomPad, topY + topPad + usableH * 0.44);
+            s.targetY = eelMinY + Math.random() * Math.max(8, sandTop - bottomPad - eelMinY);
+          }
+          // Foragers weave down near the sandbed to dig up Forage Bubbles.
+          if (roleId === 'forager') {
+            const digMinY = Math.min(sandTop - bottomPad, topY + topPad + usableH * 0.6);
+            s.targetY = digMinY + Math.random() * Math.max(8, sandTop - bottomPad - digMinY);
+          }
           if (s.trait === 'shy' && Math.random() < 0.6) {
             const shelters = save.activeDecor
               .map((id) => DECOR_MAP[id])
@@ -1011,8 +1586,8 @@ export class AquariumScene {
             if (shelters.length > 0) {
               const sh = shelters[Math.floor(Math.random() * shelters.length)];
               const sx = this.decorPx(sh, save);
-              s.targetX = Math.min(this.width - 46, Math.max(46, sx + (Math.random() - 0.5) * 56));
-              s.targetY = Math.min(sandTop - 34, Math.max(minY, sandTop - 40 - Math.random() * 52));
+              s.targetX = Math.min(this.width - padX, Math.max(padX, sx + (Math.random() - 0.5) * 56));
+              s.targetY = Math.min(sandTop - bottomPad, Math.max(minY, sandTop - 40 - Math.random() * 52));
             }
           }
           s.wanderTimer = (2.6 + Math.random() * 3.8) * (s.trait === 'chill' ? 1.45 : 1);
@@ -1020,9 +1595,15 @@ export class AquariumScene {
       }
 
       // Curious fish drift toward the most recent tap
-      if (!seekingFood && s.trait === 'curious' && this.interestTimer > 0) {
-        targetX = Math.min(this.width - 46, Math.max(46, s.targetX * 0.45 + this.lastTapX * 0.55));
-        targetY = Math.min(sandTop - 40, Math.max(topY, s.targetY * 0.45 + this.lastTapY * 0.55));
+      if (!seekingFood && !seekingHarvest && s.trait === 'curious' && this.interestTimer > 0) {
+        targetX = Math.min(
+          this.width - padX,
+          Math.max(padX, s.targetX * 0.45 + this.lastTapX * 0.55)
+        );
+        targetY = Math.min(
+          sandTop - bottomPad,
+          Math.max(topY + topPad, s.targetY * 0.45 + this.lastTapY * 0.55)
+        );
       }
 
       // Gentle steering (hungry fish move slightly slower)
@@ -1032,13 +1613,26 @@ export class AquariumScene {
       const speedMult = isHungry ? 0.72 : 1;
       const traitSpeed =
         s.trait === 'playful' ? 1.08 : s.trait === 'shy' ? 0.92 : s.trait === 'chill' ? 0.84 : 1;
-      const maxSpeed = seekingFood
-        ? 88 * sp.speed * speedMult * (s.trait === 'curious' ? 1.12 : 1)
-        : 42 * sp.speed * speedMult * traitSpeed;
+      const shapeSpeed =
+        sp.shape === 'lionfish'
+          ? 0.68
+          : sp.shape === 'jellyfish'
+            ? 0.56
+            : sp.shape === 'nautilus'
+              ? 0.8
+              : sp.shape === 'koi'
+                ? 1.04
+                : 1;
+      const maxSpeed = seekingHarvest
+        ? 128 * sp.speed * speedMult
+        : seekingFood
+          ? 88 * sp.speed * speedMult * (s.trait === 'curious' ? 1.12 : 1)
+          : 42 * sp.speed * speedMult * traitSpeed * shapeSpeed;
       const desiredVx = (dx / dist) * maxSpeed;
-      const desiredVy = (dy / dist) * maxSpeed * (seekingFood ? 1 : s.trait === 'chill' ? 0.45 : 0.65);
+      const desiredVy =
+        (dy / dist) * maxSpeed * (seekingFood || seekingHarvest ? 1 : s.trait === 'chill' ? 0.45 : 0.65);
 
-      const steer = seekingFood ? 5.2 : 1.9;
+      const steer = seekingHarvest ? 6.5 : seekingFood ? 5.2 : sp.shape === 'lionfish' ? 1.4 : 1.9;
       s.vx += (desiredVx - s.vx) * Math.min(1, steer * dt);
       s.vy += (desiredVy - s.vy) * Math.min(1, steer * dt);
 
@@ -1058,13 +1652,49 @@ export class AquariumScene {
           s.vx -= (ox / od) * pull * dt;
           s.vy -= (oy / od) * pull * dt;
         }
+        // Schooling Harmony: same-species fish gently drift together.
+        if (schooling && o.speciesId === s.speciesId && od > 46 && od < 220) {
+          const closeness = 1 - (od - 46) / (220 - 46);
+          s.vx -= (ox / od) * 9 * closeness * dt;
+          s.vy -= (oy / od) * 6 * closeness * dt;
+        }
+      }
+
+      // Shape-aware motion personality layered over gentle steering.
+      if (!seekingHarvest) {
+        if (sp.shape === 'jellyfish') {
+          // Pulsing upward thrust + soft float drift.
+          const pulseWave = 0.5 + 0.5 * Math.sin(this.time * 2.1 + s.phase * 1.3);
+          s.vy -= pulseWave * pulseWave * 38 * dt;
+          s.vy += 10 * dt;
+          s.vy = Math.max(-44, Math.min(24, s.vy));
+          s.vx += (desiredVx * 0.52 - s.vx) * Math.min(1, 1.5 * dt);
+        } else if (sp.shape === 'eel') {
+          // Sinuous horizontal ribbon weave near mid/lower water.
+          const weave = Math.sin(this.time * 2.8 + s.phase) * 30;
+          s.vy += (weave - s.vy) * Math.min(1, 2.4 * dt);
+          const eelFloor = Math.min(sandTop - bottomPad, topY + topPad + usableH * 0.44);
+          if (s.y < eelFloor && s.vy < 12) s.vy += 34 * dt;
+          s.vx += (desiredVx - s.vx) * Math.min(1, 1.6 * dt);
+        } else if (sp.shape === 'nautilus') {
+          // Buoyant bobbing drift.
+          const bob = Math.sin(this.time * 1.6 + s.phase) * 20;
+          s.vy += (desiredVy * 0.5 + bob - s.vy) * Math.min(1, 1.8 * dt);
+          s.vx += (desiredVx * 0.85 - s.vx) * Math.min(1, 1.4 * dt);
+        } else if (sp.shape === 'lionfish') {
+          // Regal slow patrol with a gentle hover.
+          s.vy += (desiredVy * 0.55 - s.vy) * Math.min(1, 1.5 * dt);
+        } else if (sp.shape === 'koi') {
+          // Graceful S-curves.
+          const curve = Math.sin(this.time * 2.0 + s.phase * 0.8) * 24;
+          s.vy += (desiredVy + curve - s.vy) * Math.min(1, 1.8 * dt);
+        }
       }
 
       s.x += s.vx * dt;
       s.y += s.vy * dt;
 
-      // Soft tank bounds
-      const padX = Math.max(30, sp.baseSize * s.sizeFactor);
+      // Shape-aware soft tank bounds
       if (s.x < padX) {
         s.x = padX;
         s.vx = Math.abs(s.vx);
@@ -1072,11 +1702,14 @@ export class AquariumScene {
         s.x = this.width - padX;
         s.vx = -Math.abs(s.vx);
       }
-      if (s.y < topY) {
-        s.y = topY;
+      const minFishY = topY + topPad;
+      const clampBottomPad = seekingHarvest ? Math.min(14, r * 0.3) : bottomPad;
+      const maxFishY = Math.max(minFishY + 8, sandTop - clampBottomPad);
+      if (s.y < minFishY) {
+        s.y = minFishY;
         s.vy = Math.abs(s.vy);
-      } else if (s.y > sandTop - 26) {
-        s.y = sandTop - 26;
+      } else if (s.y > maxFishY) {
+        s.y = maxFishY;
         s.vy = -Math.abs(s.vy);
       }
 
@@ -1086,6 +1719,15 @@ export class AquariumScene {
 
       const speedNow = Math.hypot(s.vx, s.vy);
       s.phase += dt * (4.2 + speedNow * 0.09);
+
+      // Pearl Diver harvester claim: atomic remove-before-credit with +15% bonus carry.
+      if (harvestOrb) {
+        const reach = r * 0.95 + 16;
+        if (Math.hypot(harvestOrb.x - s.x, harvestOrb.y - s.y) <= reach) {
+          this.claimHarvestedOrb(s, harvestOrb);
+          harvestOrb = null;
+        }
+      }
 
       // Eat flake
       if (seekingFood && foodIdx >= 0) {
@@ -1118,7 +1760,10 @@ export class AquariumScene {
     // Pearls bob gently above sand
     for (let i = this.pearls.length - 1; i >= 0; i--) {
       const p = this.pearls[i];
-      p.life += dt;
+      const prevLife = typeof p.life === 'number' && Number.isFinite(p.life) ? p.life : 0;
+      p.life = prevLife + dt;
+      p.age =
+        (typeof p.age === 'number' && Number.isFinite(p.age) ? p.age : prevLife) + dt;
       p.bobPhase += dt * 2.4;
       p.y += p.vy * dt;
       p.vy *= 0.95;
@@ -1129,6 +1774,36 @@ export class AquariumScene {
       if (p.y < topY + 24) {
         p.y = topY + 24;
         p.vy = 10;
+      }
+      if (p.reservedByUid && (p.reserveUntil ?? 0) <= this.time) {
+        delete p.reservedByUid;
+        delete p.reserveUntil;
+      }
+    }
+
+    // Companion+ bonded fish emit occasional soft golden shimmer motes.
+    this.bondShimmerTimer -= dt;
+    if (this.bondShimmerTimer <= 0) {
+      this.bondShimmerTimer = 0.3 + Math.random() * 0.25;
+      for (const s of this.swimmers) {
+        const inst = fishMap.get(s.uid);
+        if (!inst || inst.xp < COMPANION_BOND_XP) continue;
+        if (Math.random() > 0.65) continue;
+        const sp = SPECIES_MAP[s.speciesId];
+        const base = sp ? sp.baseSize * s.sizeFactor : 26;
+        const a = Math.random() * Math.PI * 2;
+        this.particles.push({
+          x: s.x + Math.cos(a) * base * 0.85,
+          y: s.y + Math.sin(a) * base * 0.55 - 4,
+          vx: (Math.random() - 0.5) * 8,
+          vy: -12 - Math.random() * 16,
+          size: 1.8 + Math.random() * 2.2,
+          color: Math.random() < 0.5 ? '#ffe9a0' : '#fff3c8',
+          alpha: 0.8,
+          life: 0.8 + Math.random() * 0.5,
+          maxLife: 1.3,
+          kind: 'sparkle'
+        });
       }
     }
 
@@ -1162,6 +1837,179 @@ export class AquariumScene {
     }
   }
 
+  /**
+   * Atomic Pearl Diver claim: remove the orb FIRST, then credit value + bonus.
+   * The 15% bonus carries fractional remainders across scoops deterministically.
+   */
+  private claimHarvestedOrb(fish: SwimFish, orb: PearlOrb): void {
+    const taken = this.takeOrb(orb);
+    if (fish.harvesterTargetId === orb.id) fish.harvesterTargetId = null;
+    if (!taken) return;
+    const exactBonus = taken.value * HARVESTER_BONUS_RATE + this.harvesterBonusCarry;
+    const bonus = Math.floor(exactBonus);
+    this.harvesterBonusCarry = exactBonus - bonus;
+    const total = taken.value + bonus;
+    this.callbacks.onPendingChanged(this.getPendingPearls());
+    this.callbacks.onCollectPearl(total);
+    const color = taken.golden ? '#ffe37a' : '#ffe9a8';
+    this.spawnSparkles(taken.x, taken.y, color, 7);
+    this.emitRoleFeedback(taken.x, taken.y - 12, `💎 +${total}`, color, true);
+    audio.playPearl(2);
+    fish.happyTimer = Math.max(fish.happyTimer, 1.6);
+  }
+
+  /** Staggered, hunger-paused active Tank Role AI for one swimmer. */
+  private updateFishRole(
+    dt: number,
+    save: SaveState,
+    fish: SwimFish,
+    r: number,
+    roleId: TankRoleId,
+    isHungry: boolean
+  ): void {
+    fish.guardianShimmer = Math.max(0, fish.guardianShimmer - dt);
+    fish.guardianTapCooldown = Math.max(0, fish.guardianTapCooldown - dt);
+
+    // Release stale harvester reservations before anything else.
+    if (fish.harvesterTargetId !== null) {
+      const orb = this.pearls.find((o) => o.id === fish.harvesterTargetId) ?? null;
+      if (!orb || orb.reservedByUid !== fish.uid || (orb.reserveUntil ?? 0) <= this.time) {
+        if (orb && orb.reservedByUid === fish.uid) {
+          delete orb.reservedByUid;
+          delete orb.reserveUntil;
+        }
+        fish.harvesterTargetId = null;
+      }
+    }
+
+    // Guardians are tap-driven (throttled per fish); no periodic pulse needed.
+    if (roleId === 'guardian') return;
+
+    // Hungry fish pause their active role timers entirely so feeding matters.
+    if (isHungry) return;
+
+    fish.roleCooldown -= dt;
+    if (fish.roleCooldown > 0) return;
+
+    switch (roleId) {
+      case 'cleaner': {
+        const quality =
+          typeof save.waterQuality === 'number' && Number.isFinite(save.waterQuality)
+            ? save.waterQuality
+            : 100;
+        if (quality < 99.5) {
+          for (let i = 0; i < 4; i++) {
+            this.particles.push({
+              x: fish.x + (Math.random() - 0.5) * r * 1.3,
+              y: fish.y + (Math.random() - 0.5) * r * 0.8,
+              vx: (Math.random() - 0.5) * 10,
+              vy: -26 - Math.random() * 22,
+              size: 2.4 + Math.random() * 2.8,
+              color: i % 2 === 0 ? '#9ff7ef' : '#c8fff8',
+              alpha: 0.7,
+              life: 1.1 + Math.random() * 0.6,
+              maxLife: 1.7,
+              kind: 'bubble'
+            });
+          }
+          this.callbacks.onRoleWaterClean?.(ROLE_WATER_CLEAN_AMOUNT);
+          this.emitRoleFeedback(fish.x, fish.y - r - 10, '🫧 +Clarity', '#a8f4ff', true);
+          fish.roleCooldown = ROLE_INTERVAL_SEC.cleaner;
+        } else {
+          fish.roleCooldown = 3; // water already sparkling; check again soon
+        }
+        break;
+      }
+      case 'harvester': {
+        if (fish.harvesterTargetId !== null) {
+          fish.roleCooldown = 1;
+          break;
+        }
+        let best: PearlOrb | null = null;
+        let bestDist = Infinity;
+        for (const orb of this.pearls) {
+          if (!this.isOrbSettled(orb)) continue;
+          if (this.isOrbReservedByOther(orb, fish.uid)) continue;
+          const d = Math.hypot(orb.x - fish.x, orb.y - fish.y);
+          if (d < bestDist) {
+            bestDist = d;
+            best = orb;
+          }
+        }
+        if (!best) {
+          fish.roleCooldown = 1.5; // retry shortly
+          break;
+        }
+        best.reservedByUid = fish.uid;
+        best.reserveUntil = this.time + HARVESTER_RESERVE_SEC;
+        fish.harvesterTargetId = best.id;
+        fish.happyTimer = Math.max(fish.happyTimer, 0.7);
+        fish.roleCooldown = ROLE_INTERVAL_SEC.harvester;
+        break;
+      }
+      case 'beacon': {
+        const charge =
+          typeof save.tankCharge === 'number' && Number.isFinite(save.tankCharge) ? save.tankCharge : 0;
+        if (charge < 100) {
+          fish.happyTimer = Math.max(fish.happyTimer, 1.2);
+          this.callbacks.onRoleTideCharge?.(ROLE_TIDE_CHARGE_AMOUNT);
+          this.emitRoleFeedback(fish.x, fish.y - r - 10, '✨ +Tide', '#a8f7ff', true);
+          fish.roleCooldown = ROLE_INTERVAL_SEC.beacon;
+        } else {
+          fish.roleCooldown = 4;
+        }
+        break;
+      }
+      case 'forager': {
+        if (this.forageBubbles.length >= FORAGE_MAX_BUBBLES) {
+          fish.roleCooldown = 4; // wait for space on screen (max 2 bubbles)
+          break;
+        }
+        const kind: ForageBubbleKind = this.forageSpawnCount % 2 === 0 ? 'bait' : 'food';
+        this.forageSpawnCount += 1;
+        const sandTop = this.sandY();
+        const bx = Math.min(
+          this.width - FORAGE_BUBBLE_RADIUS - 8,
+          Math.max(FORAGE_BUBBLE_RADIUS + 8, fish.x + (Math.random() - 0.5) * 26)
+        );
+        const by = Math.max(this.topSafeY() + 60, sandTop - 42);
+        this.forageBubbles.push({
+          id: this.nextForageBubbleId++,
+          kind,
+          x: bx,
+          y: by,
+          vy: -(15 + Math.random() * 7),
+          radius: FORAGE_BUBBLE_RADIUS,
+          wobble: Math.random() * Math.PI * 2,
+          life: FORAGE_BUBBLE_LIFE
+        });
+        fish.happyTimer = Math.max(fish.happyTimer, 1.2);
+        this.emitRoleFeedback(
+          bx,
+          by - FORAGE_BUBBLE_RADIUS - 8,
+          kind === 'bait' ? '🪱 Forage!' : '🥣 Forage!',
+          '#ffe2b8',
+          true
+        );
+        fish.roleCooldown = ROLE_INTERVAL_SEC.forager;
+        break;
+      }
+      case 'mentor': {
+        if (save.tankFish.length >= 2) {
+          fish.happyTimer = Math.max(fish.happyTimer, 1.4);
+          this.callbacks.onRoleMentorPulse?.(fish.uid);
+          this.emitRoleFeedback(fish.x, fish.y - r - 10, '🎵 +Bond', '#ffe98a', true);
+          fish.roleCooldown = ROLE_INTERVAL_SEC.mentor;
+        } else {
+          fish.roleCooldown = 4; // needs at least one tankmate
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
   private updateCompanions(dt: number, save: SaveState): void {
     const active = save.activeCompanions ?? [];
     const w = this.width;
@@ -1176,7 +2024,10 @@ export class AquariumScene {
       const interval = getAutoCollectIntervalSec(active) ?? 4.5;
       let oldest: PearlOrb | null = null;
       for (const p of this.pearls) {
-        if (p.life >= 2.2 && (!oldest || p.life > oldest.life)) oldest = p;
+        // Skip actively reserved orbs (Harvester in flight) and unsettled orbs.
+        if (p.reservedByUid && (p.reserveUntil ?? 0) > this.time) continue;
+        if (!this.isOrbSettled(p)) continue;
+        if (!oldest || this.orbAge(p) > this.orbAge(oldest)) oldest = p;
       }
       const cx = this.crabX * w;
       if (oldest) {
@@ -1201,19 +2052,20 @@ export class AquariumScene {
       if (this.crabCollectTimer <= 0 && oldest) {
         const near = Math.abs(oldest.x - this.crabX * w) <= 95;
         if (near || this.crabCollectTimer <= -1.5) {
-          const p = oldest;
-          this.pearls = this.pearls.filter((o) => o !== p);
-          this.spawnSparkles(p.x, p.y, p.golden ? '#ffe37a' : '#d6faff', 6);
-          this.particles.push({
-            x: p.x, y: p.y, vx: 0, vy: 0, size: 8, color: '#ffb88c', alpha: 0.7,
-            life: 0.45, maxLife: 0.45, kind: 'ripple'
-          });
-          this.spawnText(p.x, p.y - 10, `+${p.value} \u{1F980}`, '#ffd9b8');
-          this.callbacks.onPendingChanged(this.getPendingPearls());
-          (this.callbacks.onCompanionCollectPearl ?? this.callbacks.onCollectPearl)(p.value);
-          audio.playPearl(1);
-          this.crabHopTimer = 0.45;
+          const p = this.takeOrb(oldest);
           this.crabCollectTimer = interval;
+          if (p) {
+            this.spawnSparkles(p.x, p.y, p.golden ? '#ffe37a' : '#d6faff', 6);
+            this.particles.push({
+              x: p.x, y: p.y, vx: 0, vy: 0, size: 8, color: '#ffb88c', alpha: 0.7,
+              life: 0.45, maxLife: 0.45, kind: 'ripple'
+            });
+            this.spawnText(p.x, p.y - 10, `+${p.value} \u{1F980}`, '#ffd9b8');
+            this.callbacks.onPendingChanged(this.getPendingPearls());
+            (this.callbacks.onCompanionCollectPearl ?? this.callbacks.onCollectPearl)(p.value);
+            audio.playPearl(1);
+            this.crabHopTimer = 0.45;
+          }
         }
       } else if (!oldest && this.crabCollectTimer < 0) {
         this.crabCollectTimer = 0;
@@ -1273,6 +2125,7 @@ export class AquariumScene {
 
   private spawnPearl(x: number, y: number, value: number, golden = false): void {
     this.pearls.push({
+      id: this.nextOrbId++,
       x: Math.min(this.width - 32, Math.max(32, x)),
       y: Math.min(this.sandY() - 18, Math.max(this.topSafeY() + 20, y)),
       vy: 16 + Math.random() * 14,
@@ -1280,6 +2133,7 @@ export class AquariumScene {
       value,
       radius: golden ? 13 : 11,
       life: 0,
+      age: 0,
       golden
     });
     this.callbacks.onPendingChanged(this.getPendingPearls());
@@ -1350,12 +2204,19 @@ export class AquariumScene {
     ctx.fillStyle = wg;
     ctx.fillRect(0, 0, w, h);
 
+    const waterQuality =
+      typeof save.waterQuality === 'number' && Number.isFinite(save.waterQuality) ? save.waterQuality : 100;
+    const sparklingWater = waterQuality >= 80;
+
+    // 1b. Water clarity visuals: algae specks & glass haze when cloudier (< 88)
+    this.drawWaterClarity(ctx, waterQuality, sandTop);
+
     // 2. Animated soft sunbeam shafts from water surface
     ctx.save();
     for (let i = 0; i < 4; i++) {
       const sway = Math.sin(this.time * 0.35 + i * 1.6) * 28;
       const topX = w * (0.14 + i * 0.25) + sway;
-      const beamW = 52 + (i % 2) * 26;
+      const beamW = 52 + (i % 2) * 26 + (sparklingWater ? 8 : 0);
       const g = ctx.createLinearGradient(topX, 0, topX + 35, sandTop);
       g.addColorStop(0, theme.rayColor);
       g.addColorStop(0.8, 'rgba(255,255,255,0)');
@@ -1367,6 +2228,20 @@ export class AquariumScene {
       ctx.lineTo(topX - beamW * 0.45 + 24, sandTop);
       ctx.closePath();
       ctx.fill();
+      if (sparklingWater) {
+        // Richer crystal sunbeam core glint
+        const cg = ctx.createLinearGradient(topX, 0, topX + 24, sandTop);
+        cg.addColorStop(0, 'rgba(228, 253, 255, 0.26)');
+        cg.addColorStop(0.7, 'rgba(228, 253, 255, 0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.moveTo(topX - beamW * 0.12, 0);
+        ctx.lineTo(topX + beamW * 0.12, 0);
+        ctx.lineTo(topX + beamW * 0.62 + 24, sandTop);
+        ctx.lineTo(topX - 12 + 24, sandTop);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
     ctx.restore();
 
@@ -1387,6 +2262,11 @@ export class AquariumScene {
     // 3b. Dynamic ocean weather overlay (subtle backdrop/surface layer)
     const weatherId: WeatherId = this.weatherOverride ?? getOceanWeather().id;
     this.drawWeatherOverlay(ctx, weatherId, sandTop);
+
+    // 3c. Ocean Breeze buff: gentle shimmering golden-aqua current ribbons & motes
+    if (isOceanBreezeActive(save)) {
+      this.drawOceanBreeze(ctx, sandTop);
+    }
 
     // 4. Distant soft reef silhouettes
     ctx.save();
@@ -1494,12 +2374,30 @@ export class AquariumScene {
     }
 
     // 11. Fish swimmers (depth-sorted subtly by y)
+    const bondedUids = new Set<string>();
+    for (const inst of save.tankFish) {
+      if (inst.xp >= COMPANION_BOND_XP) bondedUids.add(inst.uid);
+    }
     const sortedFish = [...this.swimmers].sort((a, b) => a.y - b.y);
     for (const s of sortedFish) {
       const sp = SPECIES_MAP[s.speciesId];
       if (!sp) continue;
       const tilt = Math.max(-0.35, Math.min(0.35, (s.vy / 110) * 0.45));
       const isSelected = s.uid === this.selectedUid;
+      if (bondedUids.has(s.uid)) {
+        const br = sp.baseSize * s.sizeFactor * 1.55;
+        const bp = 0.5 + 0.5 * Math.sin(this.time * 2.4 + s.phase);
+        const bg = ctx.createRadialGradient(s.x, s.y, 2, s.x, s.y, br);
+        bg.addColorStop(0, 'rgba(255,236,158,0)');
+        bg.addColorStop(0.72, `rgba(255,232,150,${(0.1 + bp * 0.12).toFixed(3)})`);
+        bg.addColorStop(1, 'rgba(255,232,150,0)');
+        ctx.save();
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
       if (s.morph && s.morph !== 'normal') {
         const r = sp.baseSize * s.sizeFactor * 1.6;
         const phase = this.time * 2 + s.phase;
@@ -1523,6 +2421,27 @@ export class AquariumScene {
         }
         ctx.restore();
       }
+      // Subtle Reef Sentinel protective shimmer (stronger after a tap flare).
+      const roleIdForRender = getSpeciesTankRole(sp).id;
+      if (roleIdForRender === 'guardian') {
+        const fr = sp.baseSize * s.sizeFactor;
+        const flare = Math.max(0, Math.min(1, s.guardianShimmer / 2.4));
+        const shimmerAlpha =
+          s.guardianShimmer > 0
+            ? 0.26 + flare * 0.34
+            : s.hunger >= HUNGRY_THRESHOLD
+              ? 0.1 + 0.04 * Math.sin(this.time * 2.2 + s.phase)
+              : 0;
+        if (shimmerAlpha > 0.02) {
+          ctx.save();
+          ctx.strokeStyle = `rgba(157, 184, 255, ${shimmerAlpha.toFixed(3)})`;
+          ctx.lineWidth = s.guardianShimmer > 0 ? 2.2 : 1.3;
+          ctx.beginPath();
+          ctx.ellipse(s.x, s.y, fr * 1.48, fr * 1.12, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
       drawFish(ctx, getDyedSpecies(sp, s.dyeId, s.morph), {
         x: s.x,
         y: s.y,
@@ -1536,12 +2455,19 @@ export class AquariumScene {
         shadow: s.y > sandTop - 95
       });
       if (isSelected) {
+        const sr = sp.baseSize * s.sizeFactor;
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
         ctx.setLineDash([4, 4]);
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, sp.baseSize * s.sizeFactor * 1.48, 0, Math.PI * 2);
+        if (sp.shape === 'eel' || sp.shape === 'dragon') {
+          ctx.ellipse(s.x, s.y, sr * 1.5, sr * 0.85, 0, 0, Math.PI * 2);
+        } else if (sp.shape === 'jellyfish' || sp.shape === 'seahorse') {
+          ctx.ellipse(s.x, s.y, sr * 1.05, sr * 1.55, 0, 0, Math.PI * 2);
+        } else {
+          ctx.arc(s.x, s.y, sr * 1.48, 0, Math.PI * 2);
+        }
         ctx.stroke();
         ctx.restore();
       }
@@ -1619,6 +2545,9 @@ export class AquariumScene {
       ctx.restore();
     }
 
+    // 12b. Drifting Forage Bubbles (tappable by Reef Scavengers)
+    this.drawForageBubbles(ctx);
+
     // 13. Front decor
     for (const d of activeDefs) {
       if (d.layer === 'front') this.drawDecor(ctx, d, sandTop, save);
@@ -1630,6 +2559,7 @@ export class AquariumScene {
     }
 
     // 14. Effects & particles
+    if (this.cleanSweepTimer > 0) this.drawCleanSweep(ctx, sandTop);
     this.drawParticles(ctx);
 
     // 15. Subtle glass vignette for cozy depth
@@ -1638,6 +2568,108 @@ export class AquariumScene {
     vig.addColorStop(1, 'rgba(4, 22, 36, 0.26)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, w, h);
+  }
+
+  private drawWaterClarity(ctx: CanvasRenderingContext2D, waterQuality: number, sandTop: number): void {
+    if (waterQuality >= 88) return;
+    const cloudiness = Math.max(0, Math.min(1, (88 - waterQuality) / 48));
+    const w = this.width;
+    const h = this.height;
+    ctx.save();
+    // Subtle greenish glass haze stronger at the top and near the sand.
+    const haze = ctx.createLinearGradient(0, 0, 0, h);
+    haze.addColorStop(0, `rgba(112, 138, 78, ${(0.05 + cloudiness * 0.12).toFixed(3)})`);
+    haze.addColorStop(0.55, `rgba(96, 126, 68, ${(0.03 + cloudiness * 0.08).toFixed(3)})`);
+    haze.addColorStop(1, `rgba(74, 104, 52, ${(0.08 + cloudiness * 0.18).toFixed(3)})`);
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle algae specks clinging to the glass (deterministic placement).
+    const specks = Math.round(14 + cloudiness * 34);
+    for (let i = 0; i < specks; i++) {
+      const a = Math.sin(i * 12.9898) * 43758.5453;
+      const b = Math.sin((i + 7) * 78.233) * 12543.123;
+      const fx = a - Math.floor(a);
+      const fy = b - Math.floor(b);
+      const edge = i % 3 === 0 ? (i % 2 === 0 ? 0.05 + fx * 0.07 : 0.88 + fx * 0.07) : 0.04 + fx * 0.92;
+      const x = edge * w;
+      const y = i % 3 === 0 ? fy * sandTop : sandTop * (0.72 + fy * 0.26);
+      const r = 1 + ((i * 7) % 5) * 0.55;
+      ctx.fillStyle = `rgba(${70 + (i % 4) * 8}, ${104 + (i % 3) * 10}, 52, ${(0.12 + cloudiness * 0.26).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * 1.5, r, (i % 5) * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawOceanBreeze(ctx: CanvasRenderingContext2D, sandTop: number): void {
+    const w = this.width;
+    const t = this.time;
+    ctx.save();
+    // Three gentle shimmering golden-aqua current ribbons drifting across the tank.
+    for (let i = 0; i < 3; i++) {
+      const baseY = sandTop * (0.24 + i * 0.19);
+      const ribbonW = w * 0.78;
+      const offset = ((t * (40 + i * 12) + i * w * 0.5) % (w + ribbonW)) - ribbonW * 0.5;
+      const grad = ctx.createLinearGradient(offset - ribbonW * 0.5, baseY, offset + ribbonW * 0.5, baseY);
+      grad.addColorStop(0, 'rgba(150, 244, 255, 0)');
+      grad.addColorStop(0.4, 'rgba(160, 246, 255, 0.16)');
+      grad.addColorStop(0.62, 'rgba(255, 238, 164, 0.2)');
+      grad.addColorStop(1, 'rgba(255, 232, 150, 0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 3.6 - i * 0.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      const startX = offset - ribbonW * 0.5;
+      const endX = offset + ribbonW * 0.5;
+      for (let x = startX; x <= endX; x += 20) {
+        const wy = baseY + Math.sin(x * 0.02 - t * 2.1 + i * 1.7) * (6 + i * 2);
+        if (x === startX) ctx.moveTo(x, wy);
+        else ctx.lineTo(x, wy);
+      }
+      ctx.stroke();
+    }
+    // Drifting golden-aqua motes.
+    for (let i = 0; i < 16; i++) {
+      const seed = i * 2.37;
+      const x = ((i * 0.063 + t * (0.014 + (i % 3) * 0.004) + Math.sin(t * 0.4 + seed) * 0.02 + 1) % 1) * w;
+      const y = sandTop * (0.16 + ((i * 0.173) % 0.62)) + Math.sin(t * 1.2 + seed) * 8;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 2.4 + seed);
+      const col = i % 2 === 0 ? '255, 236, 160' : '168, 248, 255';
+      ctx.fillStyle = `rgba(${col}, ${(0.18 + pulse * 0.32).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, 1.4 + pulse * 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawCleanSweep(ctx: CanvasRenderingContext2D, sandTop: number): void {
+    const w = this.width;
+    const total = 1.5;
+    const progress = 1 - Math.max(0, Math.min(1, this.cleanSweepTimer / total));
+    const sweepX = progress * (w + 140) - 70;
+    ctx.save();
+    const g = ctx.createLinearGradient(sweepX - 80, 0, sweepX + 80, 0);
+    g.addColorStop(0, 'rgba(120, 240, 230, 0)');
+    g.addColorStop(0.5, 'rgba(150, 250, 240, 0.22)');
+    g.addColorStop(1, 'rgba(120, 240, 230, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sweepX - 80, 0, 160, sandTop + 20);
+    ctx.strokeStyle = 'rgba(200, 255, 250, 0.5)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 9; i++) {
+      const sy = sandTop * (0.08 + ((i * 0.113) % 0.86));
+      const sx = sweepX + Math.sin(i * 2.1 + this.time * 9) * 26;
+      ctx.beginPath();
+      ctx.moveTo(sx - 5, sy);
+      ctx.lineTo(sx + 5, sy);
+      ctx.moveTo(sx, sy - 5);
+      ctx.lineTo(sx, sy + 5);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawWeatherOverlay(ctx: CanvasRenderingContext2D, weatherId: WeatherId, sandTop: number): void {
@@ -2507,6 +3539,69 @@ export class AquariumScene {
     }
 
     ctx.restore();
+  }
+
+  private drawForageBubbles(ctx: CanvasRenderingContext2D): void {
+    for (const b of this.forageBubbles) {
+      const bx = b.x + Math.sin(b.wobble) * 3;
+      const by = b.y + Math.cos(b.wobble * 0.8) * 2;
+      const fade = b.life < 2 ? Math.max(0.2, b.life / 2) : 1;
+      const pulse = 1 + Math.sin(this.time * 3 + b.id) * 0.05;
+      const rr = b.radius * pulse;
+      const bait = b.kind === 'bait';
+      ctx.save();
+      ctx.globalAlpha = fade;
+
+      // Translucent pearlescent halo
+      const halo = ctx.createRadialGradient(bx, by, rr * 0.2, bx, by, rr * 2.1);
+      halo.addColorStop(0, bait ? 'rgba(255, 224, 172, 0.55)' : 'rgba(196, 244, 255, 0.55)');
+      halo.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(bx, by, rr * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glossy bubble sphere
+      const sphere = ctx.createRadialGradient(
+        bx - rr * 0.32,
+        by - rr * 0.36,
+        rr * 0.08,
+        bx,
+        by,
+        rr
+      );
+      sphere.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+      sphere.addColorStop(0.45, bait ? 'rgba(255, 234, 204, 0.62)' : 'rgba(214, 247, 255, 0.62)');
+      sphere.addColorStop(0.82, bait ? 'rgba(255, 198, 142, 0.48)' : 'rgba(150, 224, 246, 0.48)');
+      sphere.addColorStop(1, 'rgba(255, 255, 255, 0.28)');
+      ctx.fillStyle = sphere;
+      ctx.beginPath();
+      ctx.arc(bx, by, rr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Crisp specular highlight
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(bx, by, rr * 0.72, Math.PI * 1.12, Math.PI * 1.48);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(bx - rr * 0.36, by - rr * 0.38, rr * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp center icon
+      ctx.font = `700 ${Math.round(rr * 1.02)}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1b2e3c';
+      ctx.fillText(bait ? '🪱' : '🥣', bx, by + rr * 0.06);
+      ctx.restore();
+    }
   }
 
   private drawAmbientBubbles(ctx: CanvasRenderingContext2D): void {

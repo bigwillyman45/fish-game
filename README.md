@@ -65,6 +65,7 @@ The Vitest suite covers progression, economy, fishing, storage migrations, aquar
 - [docs/roadmap.md](docs/roadmap.md) - completed content drops and planned Drop 7
 - [docs/angler-progression-spec.md](docs/angler-progression-spec.md) - Angler progression design
 - [docs/content-drops-spec.md](docs/content-drops-spec.md) - content drop design and acceptance checklist
+- [docs/playtest-2026-12-20.md](docs/playtest-2026-12-20.md) - two-agent playtest report: fixed bug log, open items, and prioritized feature recommendations
 
 ## Notes
 

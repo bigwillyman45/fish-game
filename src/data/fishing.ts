@@ -1,5 +1,6 @@
 import { getCraftedModifiers } from './crafting';
 import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getOceanWeather, getWeekFestival } from './ocean';
+import type { TankDiveBonuses } from './ecosystem';
 import type {
   BobberId,
   DailyQuestId,
@@ -13,6 +14,44 @@ import type {
   SaveState,
   ZoneId
 } from '../types';
+
+// ---------------------------------------------------------------------------
+// Tank ecosystem hook
+// ---------------------------------------------------------------------------
+// ecosystem.ts imports catalog/tanks/storage, which transitively import this
+// module and read its top-level exports while evaluating. A static runtime
+// import of ecosystem.ts here would therefore create a fatal catalog<->fishing
+// cycle. Instead, ecosystem.ts registers its getTankDiveBonuses implementation
+// below at module init (and storage.ts side-effect imports ecosystem.ts so the
+// hook is always wired).
+
+export type TankDiveBonusProvider = (save: SaveState) => TankDiveBonuses;
+
+let tankDiveBonusProvider: TankDiveBonusProvider | null = null;
+
+/** Wired once by ecosystem.ts. */
+export function registerTankDiveBonusProvider(provider: TankDiveBonusProvider): void {
+  tankDiveBonusProvider = provider;
+}
+
+/** Neutral tank bonuses used only if the ecosystem module has not loaded yet. */
+export function neutralTankDiveBonuses(): TankDiveBonuses {
+  return {
+    effectiveSkill: 0,
+    luckLevels: 0,
+    depthBonusMeters: 0,
+    pearlMult: 1,
+    xpMult: 1,
+    tugCooldownMult: 1,
+    poolBonus: 0,
+    sizeBonus: 0,
+    hazardRadiusMult: 1,
+    steadyDurationBonus: 0,
+    blessedCast: false,
+    activeSynergies: [],
+    summaryTags: []
+  };
+}
 
 // ===========================================================================
 // Angler Skill ladder (WoW-style profession: 1-300, trainable caps)
@@ -384,16 +423,19 @@ export function buildDiveModifiers(save: SaveState, date: Date = new Date()): Di
   const festival = getWeekFestival(date);
   const weather = getOceanWeather(date);
   const museumPct = getMuseumDiveBonusPct(save.museumClaimed);
-  return {
-    effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0),
+  const tank = tankDiveBonusProvider ? tankDiveBonusProvider(save) : neutralTankDiveBonuses();
+  const mods: DiveModifiers = {
+    effectiveSkill: getBaseEffectiveSkill(save) + (lure?.skillBonus ?? 0) + tank.effectiveSkill,
     luckLevels:
       (lure?.luckLevels ?? 0) +
       craft.luckLevels +
       moon.luckLevels +
       getMuseumLuckBonus(save.museumClaimed) +
       weather.luckLevels +
-      (festival.id === 'coral_spawning' ? 1 : 0),
-    depthBonusMeters: (lure?.depthBonusM ?? 0) + craft.depthBonusMeters + weather.depthBonusMeters,
+      (festival.id === 'coral_spawning' ? 1 : 0) +
+      tank.luckLevels,
+    depthBonusMeters:
+      (lure?.depthBonusM ?? 0) + craft.depthBonusMeters + weather.depthBonusMeters + tank.depthBonusMeters,
     pearlMult:
       (lure?.pearlMult ?? 1) *
       bob.divePearlMult *
@@ -401,17 +443,19 @@ export function buildDiveModifiers(save: SaveState, date: Date = new Date()): Di
       moon.pearlMult *
       (festival.id === 'meteor_shower' ? 1.15 : 1) *
       (1 + museumPct / 100) *
-      weather.pearlMult,
+      weather.pearlMult *
+      tank.pearlMult,
     pearlRadiusMult: bob.pearlRadiusMult,
-    hazardRadiusMult: bob.hazardRadiusMult,
+    hazardRadiusMult: bob.hazardRadiusMult * (tank.hazardRadiusMult ?? 1),
     shieldBonus: bob.shieldBonus,
     junkPearlMult: bob.junkPearlMult * moon.junkPearlMult * (festival.id === 'salvage_tide' ? 2 : 1),
-    tugCooldownMult: craft.tugCooldownMult,
+    tugCooldownMult: craft.tugCooldownMult * tank.tugCooldownMult,
     poolBonus:
       craft.poolBonus +
       (lure?.poolBonus ?? 0) +
       (festival.id === 'jelly_bloom' ? 1 : 0) +
-      weather.poolBonus,
+      weather.poolBonus +
+      tank.poolBonus,
     namedRareBonus:
       moon.namedRareBonus + weather.namedRareBonus + (festival.id === 'abyssal_aurora' ? 0.005 : 0),
     junkChanceMult: festival.id === 'salvage_tide' ? 1.5 : 1,
@@ -419,11 +463,19 @@ export function buildDiveModifiers(save: SaveState, date: Date = new Date()): Di
     steadyDurationBonus:
       craft.steadyDurationBonus +
       bob.steadyDurationBonus +
-      (festival.id === 'crab_migration' ? 1.0 : 0),
+      (festival.id === 'crab_migration' ? 1.0 : 0) +
+      (tank.steadyDurationBonus ?? 0),
     bossChanceBonus: lure?.bossChanceBonus ?? 0,
-    sizeBonus: (lure?.sizeBonus ?? 0) + weather.sizeBonus + (festival.id === 'coral_spawning' ? 0.1 : 0),
-    xpMult: bob.diveXpMult * weather.xpMult * (festival.id === 'abyssal_aurora' ? 1.15 : 1)
+    sizeBonus:
+      (lure?.sizeBonus ?? 0) +
+      weather.sizeBonus +
+      (festival.id === 'coral_spawning' ? 0.1 : 0) +
+      tank.sizeBonus,
+    xpMult:
+      bob.diveXpMult * weather.xpMult * (festival.id === 'abyssal_aurora' ? 1.15 : 1) * tank.xpMult
   };
+  if (tank.blessedCast) mods.blessedCast = true;
+  return mods;
 }
 
 export const DEFAULT_DIVE_MODIFIERS: DiveModifiers = {

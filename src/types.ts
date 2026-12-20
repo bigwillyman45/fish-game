@@ -19,7 +19,14 @@ export type FishShape =
   | 'lantern'
   | 'dragon'
   | 'octopus'
-  | 'turtle';
+  | 'turtle'
+  | 'jellyfish'
+  | 'nautilus'
+  | 'eel'
+  | 'lionfish'
+  | 'koi';
+
+export type TankRoleId = 'cleaner' | 'harvester' | 'beacon' | 'forager' | 'mentor' | 'guardian';
 
 export type FishPattern =
   | 'stripes'
@@ -51,6 +58,8 @@ export interface FishSpecies {
   sellValue: number;
   xpValue: number; // Angler XP granted when landed!
   fleeStrength: number; // 0..1 evasive darting when hook approaches
+  /** Optional specialist tank role; when omitted, resolved from shape. */
+  tankRole?: TankRoleId;
   note: string;
   /** True for ultra-rare named catches (not part of the 20-species field guide list). */
   namedRare?: boolean;
@@ -270,6 +279,31 @@ export interface SaveState {
   festivalTokens: number;
   expeditions: ExpeditionSlot[];
   weatherSeen: WeatherId[];
+
+  // --- Tank Ecosystem & Synergy ---
+  waterQuality: number;
+  tankCharge: number;
+  oceanBreezeUntil: number;
+
+  // --- Specialist Reefs & Reef Goals ---
+  claimedGoals: string[];
+  /**
+   * Supplies spent by the cast currently in progress. Set when a dive starts, cleared when the
+   * dive ends legitimately, and refunded once on load when a reload/crash interrupted the dive.
+   */
+  pendingCast?: PendingCastSpend | null;
+}
+
+/** Exactly what one cast spent, captured BEFORE the dive runs (see beginPendingCast). */
+export interface PendingCastSpend {
+  zoneId: ZoneId;
+  startedAt: number;
+  bait: number;
+  stamina: number;
+  /** Consumable lure taken for the cast, when one was equipped. */
+  lureId?: LureId;
+  /** True when a full Tide Blessing charge was consumed by this cast. */
+  tideBlessing: boolean;
 }
 
 export interface DiveCatchItem {
@@ -313,6 +347,14 @@ export interface DiveResult {
   bonusTokens?: number;
   /** Hourly ocean weather active during this dive. */
   weatherId?: WeatherId;
+  /** True when a Tide Blessing charge was spent on this dive. */
+  blessedCast?: boolean;
+  /** Extra pearls earned from combo / near-miss play. */
+  comboBonusPearls?: number;
+  /** Near-miss count tracked during the dive. */
+  nearMissCount?: number;
+  /** Bonus fish food earned from the dive. */
+  bonusFoodEarned?: number;
 }
 
 export type GameMode = 'aquarium' | 'dive';
@@ -424,6 +466,8 @@ export interface DiveModifiers {
   xpMult: number;
   /** Endless Deep Dive: fixed 420m line, thickening hazards, no leviathan. */
   endless?: boolean;
+  /** True when this cast spends a charged Tide Blessing from the tank. */
+  blessedCast?: boolean;
 }
 
 export type DecorTapEffect = 'tune' | 'pearl' | 'bloom' | 'bubbles' | 'sparkle';
@@ -506,6 +550,18 @@ export interface HudSnapshot {
   weatherId: WeatherId;
   festivalTokens: number;
   readyExpeditions: number;
+  // Tank Ecosystem & Synergy
+  waterQuality: number;
+  tankCharge: number;
+  tideBlessingReady: boolean;
+  oceanBreezeSec: number;
+  harmonyScore: number;
+  activeSynergyCount: number;
+  blessedDive: boolean;
+  // Specialist Reefs & Reef Goals
+  activeRoleCount: number;
+  balancedReef: boolean;
+  goalClaimable: boolean;
 }
 
 export type ExpeditionRouteId = 'reef_patrol' | 'wreck_salvage' | 'trench_survey' | 'caldera_chart';

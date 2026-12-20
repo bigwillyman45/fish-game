@@ -42,6 +42,16 @@ function getAnchor(s: FishSpecies, r: number): HeadAnchor {
       return { cx: -r * 0.06, cy: -r * 0.24, rx: r * 0.72, ry: r * 0.62, eyeX: r * 0.386, eyeY: -r * 0.228, eyeR: r * 0.2 };
     case 'turtle':
       return { cx: r * 0.78, cy: -r * 0.08, rx: r * 0.36, ry: r * 0.28, eyeX: r * 0.88, eyeY: -r * 0.14, eyeR: r * 0.15 };
+    case 'jellyfish':
+      return { cx: 0, cy: -0.28 * r, rx: 0.72 * r, ry: 0.43 * r, eyeX: 0.28 * r, eyeY: -0.24 * r, eyeR: 0.13 * r };
+    case 'nautilus':
+      return { cx: -0.12 * r, cy: -0.08 * r, rx: 0.78 * r, ry: 0.68 * r, eyeX: 0.46 * r, eyeY: 0.12 * r, eyeR: 0.13 * r };
+    case 'eel':
+      return { cx: 0.78 * r, cy: -0.04 * r, rx: 0.38 * r, ry: 0.25 * r, eyeX: 0.93 * r, eyeY: -0.12 * r, eyeR: 0.12 * r };
+    case 'lionfish':
+      return { cx: 0.42 * r, cy: 0, rx: 0.48 * r, ry: 0.38 * r, eyeX: 0.62 * r, eyeY: -0.08 * r, eyeR: 0.13 * r };
+    case 'koi':
+      return { cx: 0.48 * r, cy: -0.02 * r, rx: 0.6 * r, ry: 0.42 * r, eyeX: 0.73 * r, eyeY: -0.12 * r, eyeR: 0.14 * r };
     case 'round':
     default:
       return body(r * 0.96, r * 0.68, 0.48, 0.16, 0.2);
