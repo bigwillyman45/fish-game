@@ -601,6 +601,22 @@ export class AquariumScene {
     return total;
   }
 
+  /** Hide the hunger drop icons (Photo Studio). */
+  showHungerCues = true;
+
+  /**
+   * Feed one specific swimmer: drops a small flake cluster just above it so it (or a close
+   * neighbour) eats them through the normal flake path. Returns false, without spending food,
+   * when that fish is not swimming here.
+   */
+  feedFishNear(uid: string): boolean {
+    const s = this.swimmers.find((f) => f.uid === uid);
+    if (!s) return false;
+    const sp = SPECIES_MAP[s.speciesId];
+    const lift = sp ? sp.baseSize * s.sizeFactor * 0.9 + 18 : 36;
+    return this.dropFoodAt(s.x, s.y - lift);
+  }
+
   dropFoodAt(x: number, y?: number): boolean {
     if (!this.callbacks.onTryConsumeFood()) return false;
     const dropX = Math.min(this.width - 28, Math.max(28, x));
@@ -2471,12 +2487,15 @@ export class AquariumScene {
         ctx.stroke();
         ctx.restore();
       }
-      if (s.hunger < 30) {
+      if (this.showHungerCues && s.hunger < HUNGRY_THRESHOLD) {
+        // Gentle cue: fades in as hunger falls below the threshold, urgent only when very low.
+        const urgency = s.hunger < 15 ? 1 : 0.6;
         const pulse = 0.5 + 0.5 * Math.sin(this.time * 4.5 + s.phase);
         const ix = s.x;
         const iy =
           s.y - sp.baseSize * s.sizeFactor * 1.18 - 10 + Math.sin(this.time * 3 + s.phase) * 2.2;
         ctx.save();
+        ctx.globalAlpha = urgency;
         ctx.fillStyle = `rgba(255, 179, 71, ${0.18 + pulse * 0.2})`;
         ctx.beginPath();
         ctx.arc(ix, iy, 8.5 + pulse * 2, 0, Math.PI * 2);

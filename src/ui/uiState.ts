@@ -24,7 +24,7 @@ import {
 import { isVisitorRequestMet } from '../data/hatchery';
 import { MUSEUM_MILESTONES, canClaimMuseumMilestone } from '../data/ocean';
 import { canClaimReefGoal } from '../data/milestones';
-import type { DivePhase, ExpeditionRouteId, HudSnapshot, LureId, OrderSlot, SaveState, ShopTab } from '../types';
+import type { ActiveSheet, DivePhase, ExpeditionRouteId, HudSnapshot, LureId, OrderSlot, SaveState, ShopTab } from '../types';
 
 // ---------------------------------------------------------------------------
 // Tab types
@@ -338,4 +338,92 @@ export class ToastQueue {
   reset(): void {
     this.nextAt = 0;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Open-sheet pearl signature (O-8)
+// ---------------------------------------------------------------------------
+
+/** Sheets whose buttons/prices depend on whether the player can afford something. */
+const PEARL_DEPENDENT_SHEETS: ReadonlySet<NonNullable<ActiveSheet>> = new Set([
+  'dive_select', 'guide', 'shop', 'customize'
+]);
+
+/**
+ * Coarse affordability tier: the largest price threshold the player can currently pay
+ * (0 when nothing is affordable). It only changes when pearls cross a threshold, so it is
+ * safe to key a DOM rebuild on while pearls tick continuously.
+ */
+export function pearlAffordabilityTier(pearls: number, costs: readonly number[]): number {
+  let tier = 0;
+  for (const cost of costs) {
+    if (cost > 0 && cost <= pearls && cost > tier) tier = cost;
+  }
+  return tier;
+}
+
+/**
+ * Key contribution for the open sheet's pearl-dependent structure. Sheets with no
+ * affordability-driven DOM (haul, roster, nothing open) return undefined so a pearl tick
+ * never rebuilds them and cannot swallow a fast tap on their buttons.
+ */
+export function getSheetPearlKey(
+  sheet: ActiveSheet,
+  pearls: number,
+  costs: readonly number[]
+): number | undefined {
+  if (!sheet || !PEARL_DEPENDENT_SHEETS.has(sheet)) return undefined;
+  return pearlAffordabilityTier(pearls, costs);
+}
+
+// ---------------------------------------------------------------------------
+// Compact ecosystem card
+// ---------------------------------------------------------------------------
+
+export interface SynergyCardSummary {
+  activeCount: number;
+  totalCount: number;
+  allActive: boolean;
+  /** "3/6 synergies active" */
+  label: string;
+}
+
+export function summarizeSynergies(evaluation: { entries: readonly { active: boolean }[] }): SynergyCardSummary {
+  const totalCount = evaluation.entries.length;
+  const activeCount = evaluation.entries.filter((e) => e.active).length;
+  return {
+    activeCount,
+    totalCount,
+    allActive: totalCount > 0 && activeCount === totalCount,
+    label: `${activeCount}/${totalCount} synergies active`
+  };
+}
+
+/** Index of the unmet entry with the smallest remaining gap (ties: first), or -1. */
+export function pickSmallestGapIndex(entries: readonly { active: boolean; progress: number; target: number }[]): number {
+  let best = -1;
+  let bestGap = Infinity;
+  entries.forEach((entry, i) => {
+    if (entry.active) return;
+    const gap = Math.max(0, entry.target - entry.progress);
+    if (gap < bestGap) {
+      best = i;
+      bestGap = gap;
+    }
+  });
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// Feed accessibility / display clamps
+// ---------------------------------------------------------------------------
+
+export function feedButtonLabel(hungryCount: number, food?: number): string {
+  const base = hungryCount > 0 ? `Feed fish, ${hungryCount} hungry` : 'Feed fish';
+  return food === undefined ? base : `${base}. ${food} food left`;
+}
+
+/** Hand-edited saves must never show 999/25 (value and meter fill are both clamped). */
+export function clampProgress(progress: number, target: number): number {
+  return Math.max(0, Math.min(progress, target));
 }

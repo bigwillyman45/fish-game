@@ -903,6 +903,7 @@ body {
 }
 .fish-popover-thumb img { display: block; width: 52px; height: 40px; }
 .popover-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.popover-actions.popover-actions-3 { grid-template-columns: 1fr 1fr 1fr; }
 #ui-layer.photo-mode { align-items: center; justify-content: flex-end; }
 .photo-bar { margin-bottom: calc(18px + var(--safe-bottom)); padding: 6px; border-radius: 28px; }
 
@@ -2094,7 +2095,7 @@ div.swatch-face { cursor: default; }
 }
 .roster-card img { width: 56px; height: 44px; object-fit: contain; }
 .roster-card .fish-name { overflow-wrap: anywhere; }
-.fish-action-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.fish-action-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .fish-action-row .btn { padding-inline: 6px; min-width: 0; }
 .fish-more-drawer {
   grid-column: 1 / -1;
@@ -2329,3 +2330,14 @@ div.swatch-face { cursor: default; }
   min-width: 96px;
   min-height: 44px;
 }
+
+/* Compact ecosystem card */
+.btn.dimmed { opacity: 0.55; }
+.eco-summary-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 40px; padding: 6px 10px; border-radius: 10px;
+  border: 1px solid rgba(196, 245, 255, 0.2); background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main); font: 700 12px var(--font-display); cursor: pointer; text-align: left;
+}
+.eco-summary-action { font: 600 11px var(--font-body); color: var(--accent-aqua); white-space: nowrap; }
+.synergy-hint.synergy-harmony { color: #ffe9a8; font-weight: 700; }
