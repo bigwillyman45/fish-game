@@ -26,6 +26,7 @@ import {
   getUpgradeTier,
   getZoneSpecies
 } from '../data/catalog';
+import { musicTrackName } from '../soundscape';
 import { ACHIEVEMENTS, TITLES, getZoneBonusPct } from '../data/achievements';
 import {
   BOBBER_LIST, DERBY_CASTS, DERBY_TIERS, JUNK_ITEMS, JUNK_MAP, LURE_LIST, LURE_MAP, RARE_SPECIES, SKILL_RANKS,
@@ -144,6 +145,10 @@ import type {
 
 export interface UIActions {
   onToggleMute: () => void;
+  /** Toggle the ocean ambience bed (independent of the global mute). */
+  onToggleAmbience: () => void;
+  /** Cycle the Music Shell melody (off -> 1..N -> off). */
+  onCycleMusicShell: () => void;
   onFeed: () => void;
   /** Hand-feed one specific fish (fish card / popover). */
   onFeedFish: (uid: string) => void;
@@ -678,6 +683,7 @@ export class GameUI {
       tcap: hud.tankCapacity,
       dc: hud.discoveredCount,
       mu: hud.muted,
+      snd: [save.ambienceOn !== false, save.musicShellTrack ?? 0, save.ownedDecor.includes('music_shell'), save.activeDecor.includes('music_shell')],
       photoStudio: [this.photoMode, this.photoFrame, this.photoStamp],
       companions: [save.ownedCompanions, save.activeCompanions],
       tanks: [
@@ -1397,6 +1403,8 @@ export class GameUI {
     });
     // Tools popover
     top.querySelector('[data-tool="photo"]')?.addEventListener('click', () => this.togglePhotoMode());
+    top.querySelector('[data-tool="ambience"]')?.addEventListener('click', () => this.actions.onToggleAmbience());
+    top.querySelector('[data-tool="music"]')?.addEventListener('click', () => this.actions.onCycleMusicShell());
     top.querySelector('[data-tool="arrange"]')?.addEventListener('click', () => {
       if (save.activeDecor.length === 0) return;
       this.openPopover = null;
@@ -1498,8 +1506,21 @@ export class GameUI {
 
   private toolsPopoverHtml(hud: HudSnapshot, save: SaveState): string {
     const noDecor = save.activeDecor.length === 0;
+    const ambOn = save.ambienceOn !== false;
+    const ownsShell = save.ownedDecor.includes('music_shell');
+    const shellPlaced = save.activeDecor.includes('music_shell');
+    const musicRow = ownsShell
+      ? `<button type="button" class="pop-item" role="menuitem" data-tool="music">
+          <span class="pop-ico">🐚</span><span class="pop-label">Music Shell: ${escapeHtml(musicTrackName(save.musicShellTrack ?? 0))}<small>${shellPlaced ? 'Tap to change tune' : 'Place it in the tank to hear it'}</small></span>
+        </button>`
+      : '';
     return `
       <div class="hud-popover tools-popover" role="menu" aria-label="Tank tools">
+        <button type="button" class="pop-item" role="menuitemcheckbox" aria-checked="${ambOn}" data-tool="ambience">
+          <span class="pop-ico">🌊</span><span class="pop-label">Ocean Ambience<small>${ambOn ? 'On' : 'Off'}</small></span>
+        </button>
+        ${musicRow}
+        <div class="pop-divider" role="separator"></div>
         <button type="button" class="pop-item" role="menuitem" data-tool="photo"><span class="pop-ico">📷</span><span class="pop-label">Photo Studio</span></button>
         <button type="button" class="pop-item" role="menuitem" data-tool="arrange"${noDecor ? ' disabled' : ''}>
           <span class="pop-ico">🧭</span><span class="pop-label">Arrange Decor${noDecor ? '<small>Place decor from the Shop first</small>' : ''}</span>
