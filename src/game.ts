@@ -128,7 +128,7 @@ import {
   getEndlessLockReason,
   getFishFeedBlock,
   getFishFeedBlockMessage,
-  getSupplyPurchaseBlock,
+  applySupplyPurchase,
   isLastFish,
   purchaseAccessory,
   purchaseDye,
@@ -468,7 +468,7 @@ export class TideglassGame {
         audio.unlock();
         this.dive.triggerSteady();
       },
-      onBuySupply: (id) => this.buySupply(id),
+      onBuySupply: (id, fill) => this.buySupply(id, fill === true),
       onBuyUpgrade: (id) => this.buyUpgrade(id),
       onBuyOrToggleDecor: (id) => this.buyOrToggleDecor(id),
       onBuyOrEquipTheme: (id) => this.buyOrEquipTheme(id),
@@ -849,12 +849,13 @@ export class TideglassGame {
     this.syncUI();
   }
 
-  private buySupply(id: SupplyId): void {
+  private buySupply(id: SupplyId, fill = false): void {
     const def = SUPPLY_MAP[id];
     if (!def) return;
-    const block = getSupplyPurchaseBlock(this.save, def);
-    if (block === 'level' || block === 'pearls') return;
-    if (block) {
+    const result = applySupplyPurchase(this.save, def, fill);
+    if (!result.ok) {
+      const block = result.block;
+      if (block === 'level' || block === 'pearls' || block === 'fill_unavailable') return;
       // Never charge pearls when the stock this supply refills is already capped.
       const msg =
         block === 'stamina_full'
@@ -865,13 +866,8 @@ export class TideglassGame {
       this.queueToast(msg);
       return;
     }
-    const maxStamina = getMaxStamina(this.save.upgrades.stamina);
-    this.save.pearls -= def.cost;
-    if (def.baitGain) this.save.bait = Math.min(MAX_BAIT_STOCK, this.save.bait + def.baitGain);
-    if (def.foodGain) this.save.food = Math.min(MAX_FOOD_STOCK, this.save.food + def.foodGain);
-    if (def.staminaGain) this.save.stamina = Math.min(maxStamina, this.save.stamina + def.staminaGain);
     audio.playPurchase();
-    this.queueToast(`${def.name} added!`);
+    this.queueToast(fill ? `${def.name}: topped up +${result.gained} for ${result.spent} pearls` : `${def.name} added!`);
     this.dirtySave = true;
     this.syncUI();
   }

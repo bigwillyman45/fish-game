@@ -46,6 +46,8 @@ import {
   ENDLESS_LINE_METERS,
   countDiscoveredSpecies,
   getEffectiveLineDepth,
+  getNextCastBreakdown,
+  getSupplyProjection,
   getEndlessLockReason,
   getDerbyProgress,
   getSupplyPurchaseBlock,
@@ -175,7 +177,7 @@ export interface UIActions {
   onReelNow: () => void;
   onTriggerTug: () => void;
   onTriggerSteady: () => void;
-  onBuySupply: (id: SupplyId) => void;
+  onBuySupply: (id: SupplyId, fill?: boolean) => void;
   onBuyUpgrade: (id: UpgradeId) => void;
   onBuyOrToggleDecor: (id: string) => void;
   onBuyOrEquipTheme: (id: string) => void;
@@ -254,6 +256,7 @@ function fishThumb(fish: FishInstance, sp: FishSpecies, over?: { dyeId?: DyeId; 
 export class GameUI {
   private root: HTMLElement;
   private actions: UIActions;
+  private nextCastOpen = false;
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
 
@@ -1671,6 +1674,32 @@ export class GameUI {
     return html;
   }
 
+  /** Collapsed-by-default "Next cast" breakdown: where line depth, pearl multiplier, luck and pools come from. */
+  private buildNextCastBreakdown(save: SaveState): HTMLElement {
+    const groups = getNextCastBreakdown(save);
+    const details = document.createElement('details');
+    details.className = 'next-cast';
+    details.open = this.nextCastOpen;
+    const line = groups.find((g) => g.id === 'line');
+    const pearls = groups.find((g) => g.id === 'pearls');
+    const headline = [line ? `${line.total}m line` : '', pearls ? `x${Math.round(pearls.total * 100) / 100} pearls` : '']
+      .filter(Boolean)
+      .join(' · ');
+    const sum = document.createElement('summary');
+    sum.innerHTML = `<span class="next-cast-title">Next cast</span><span class="next-cast-head">${escapeHtml(headline)}</span>`;
+    details.appendChild(sum);
+    for (const g of groups) {
+      const row = document.createElement('div');
+      row.className = 'next-cast-row';
+      row.textContent = g.summary;
+      details.appendChild(row);
+    }
+    details.addEventListener('toggle', () => {
+      this.nextCastOpen = details.open;
+    });
+    return details;
+  }
+
   private fillDiveSelect(panel: HTMLElement, save: SaveState, hud: HudSnapshot): void {
     // Match the max line DiveScene will actually pay out (gear + craft/weather/lure/tank bonuses).
     const currentLine = getEffectiveLineDepth(save);
@@ -1738,6 +1767,8 @@ export class GameUI {
         body.appendChild(el);
       }
     }
+
+    body.appendChild(this.buildNextCastBreakdown(save));
 
     // Out of bait / stamina help
     if (noBait || noStamina) {
@@ -2751,6 +2782,17 @@ export class GameUI {
     }
   }
 
+  /** Stock projection under a supply's description, plus a proportional "Fill to cap" button when the pack would overshoot. */
+  private supplyProjectionHtml(save: SaveState, s: (typeof SUPPLIES)[number]): string {
+    const p = getSupplyProjection(save, s);
+    if (!p || p.fillGain <= 0) return '';
+    const fill =
+      p.fillOffered
+        ? `<button type="button" class="btn btn-ghost supply-fill" data-fill-supply${save.pearls < p.fillCost || save.level < s.requiredLevel ? ' disabled' : ''}>Fill +${p.fillGain} for ${p.fillCost}</button>`
+        : '';
+    return `<div class="supply-projection${p.wasted > 0 ? ' supply-waste' : ''}">${escapeHtml(p.text)}</div>${fill}`;
+  }
+
   private fillSupplies(body: HTMLElement, save: SaveState, hud: HudSnapshot): void {
     if (save.bait <= 0 || save.food <= 0) {
       const ready = hud.forageCooldownSec <= 0;
@@ -2782,12 +2824,14 @@ export class GameUI {
             ${levelLocked ? `<span class="badge lock-badge">Lv ${s.requiredLevel}</span>` : ''}
           </div>
           <div class="card-desc">${s.description}</div>
+          ${levelLocked ? '' : this.supplyProjectionHtml(save, s)}
         </div>
         <button type="button" class="btn ${levelLocked || stockFull ? 'btn-ghost' : 'btn-primary'}" data-buy-supply ${canBuy ? '' : 'disabled'}>
           ${levelLocked ? `Lv ${s.requiredLevel} req` : stockFull ? 'Full' : this.priceLabel(s.cost)}
         </button>
       `;
       card.querySelector('[data-buy-supply]')?.addEventListener('click', () => this.actions.onBuySupply(s.id));
+      card.querySelector('[data-fill-supply]')?.addEventListener('click', () => this.actions.onBuySupply(s.id, true));
       body.appendChild(card);
     }
   }
