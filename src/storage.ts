@@ -53,6 +53,7 @@ import {
   getWeekKey
 } from './data/fishing';
 import { CRAFT_MAP } from './data/crafting';
+import { MUTATORS } from './data/mutators';
 import { MUSEUM_MILESTONES, getMuseumTankBonusPct, isFestivalSpeciesId, isWeatherId } from './data/ocean';
 import { isAccessoryId, isDyeId } from './data/customization';
 import { LEVIATHAN_BY_TROPHY, LEVIATHAN_MAP } from './data/leviathans';
@@ -188,6 +189,7 @@ export function createDefaultSave(): SaveState {
     leviathansDefeated: {},
     crafted: [],
     endlessBest: 0,
+    endlessMutatorBests: {},
     museumFame: 0,
     museumDonated: {},
     museumClaimed: [],
@@ -665,6 +667,13 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   const leviathansDefeated = sanitizeCountMap(p.leviathansDefeated, (id) => !!LEVIATHAN_MAP[id]);
   const crafted = idList(p.crafted, (id) => !!CRAFT_MAP[id]);
   const endlessBest = int(p.endlessBest, 0, 0);
+  const endlessMutatorBests: SaveState['endlessMutatorBests'] = {};
+  if (isObj(p.endlessMutatorBests)) {
+    for (const m of MUTATORS) {
+      const raw = (p.endlessMutatorBests as Obj)[m.id];
+      if (typeof raw === 'number' && Number.isFinite(raw)) endlessMutatorBests[m.id] = Math.max(0, Math.round(raw));
+    }
+  }
 
   // Living Ocean (Drop 3)
   const museumFame = int(p.museumFame, 0, 0);
@@ -795,6 +804,7 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     leviathansDefeated,
     crafted,
     endlessBest,
+    endlessMutatorBests,
     museumFame,
     museumDonated,
     museumClaimed,

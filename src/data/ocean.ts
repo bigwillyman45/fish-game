@@ -345,8 +345,13 @@ function weekMondayUtc(d: Date): number {
 /** 2024-01-01 is a Monday; the festival rotates one step per local week from it. */
 const FESTIVAL_EPOCH_UTC = Date.UTC(2024, 0, 1);
 
+/** Whole local weeks since the shared 2024-01-01 epoch (same boundary as the Pearl Derby week key). */
+export function getWeekNumber(date: Date = new Date()): number {
+  return Math.round((weekMondayUtc(date) - FESTIVAL_EPOCH_UTC) / (7 * DAY_MS));
+}
+
 export function getWeekFestivalIndex(date: Date = new Date()): number {
-  const weeks = Math.round((weekMondayUtc(date) - FESTIVAL_EPOCH_UTC) / (7 * DAY_MS));
+  const weeks = getWeekNumber(date);
   const n = FESTIVALS.length;
   return ((weeks % n) + n) % n;
 }
