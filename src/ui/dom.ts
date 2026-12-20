@@ -86,7 +86,11 @@ import {
   getDivePhaseLabel,
   getExpeditionDispatchPreview,
   getNotificationSummary,
+  clampProgress,
+  feedButtonLabel,
   getOwnedLureIds,
+  getSheetPearlKey,
+  summarizeSynergies,
   getXpBarPercent,
   resolveShopSection,
   sortOrdersForDisplay
@@ -123,6 +127,8 @@ import type {
 export interface UIActions {
   onToggleMute: () => void;
   onFeed: () => void;
+  /** Hand-feed one specific fish (fish card / popover). */
+  onFeedFish: (uid: string) => void;
   onCollectAll: () => void;
   onForage: () => void;
   // Angler progression / aquarium actions
@@ -273,6 +279,8 @@ export class GameUI {
   private guideZoneFilter: ZoneId | 'all' = 'all';
   private openPopover: HudPopover = null;
   private expandedFishUid: string | null = null;
+  /** My Fish ecosystem card: synergy chips + crew roles hidden until expanded. */
+  private ecoExpanded = false;
   private popoverRenamingUid: string | null = null;
   private focusNickUid: string | null = null;
 
@@ -456,8 +464,38 @@ export class GameUI {
     }
   }
 
+  /**
+   * Every pearl price an open sheet can gate a button on. Over-inclusion only costs an extra
+   * rebuild at that threshold; omission would leave a stale disabled Buy button.
+   */
+  private collectPearlCosts(save: SaveState): number[] {
+    const costs: number[] = [ORDER_REROLL_COST];
+    for (const z of ZONES) costs.push(z.unlockCost);
+    for (const l of LURE_LIST) costs.push(l.cost);
+    for (const d of DECOR_ITEMS) costs.push(d.cost);
+    for (const c of COMPANIONS) costs.push(c.cost);
+    for (const t of THEMES) costs.push(t.cost);
+    for (const t of TANKS) costs.push(t.cost);
+    for (const s of SUPPLIES) costs.push(s.cost);
+    for (const r of CRAFT_RECIPES) costs.push(r.pearls);
+    for (const d of DYE_LIST) costs.push(d.cost);
+    for (const a of ACCESSORY_LIST) costs.push(a.cost);
+    for (const u of UPGRADES) {
+      const lvl = save.upgrades[u.id];
+      if (lvl < u.maxLevel) costs.push(getUpgradeCost(u.id, lvl));
+    }
+    const next = getTrainSkillState(save).next;
+    if (next) costs.push(next.cost);
+    return costs;
+  }
+
   private updateLiveAquariumTimers(hud: HudSnapshot): void {
     if (this.pearlCountEl) this.pearlCountEl.textContent = String(hud.pearls);
+    // Pearl text inside open sheets (shop / dress-up headers) is patched, never keyed.
+    this.root.querySelectorAll<HTMLElement>('[data-live-pearls]').forEach((el) => {
+      const text = String(hud.pearls);
+      if (el.textContent !== text) el.textContent = text;
+    });
     this.syncCollectPill(hud);
     if (this.xpFillEl) {
       const pct = getXpBarPercent(hud.level, hud.xp, hud.xpForNext, MAX_PLAYER_LEVEL);
@@ -670,7 +708,7 @@ export class GameUI {
     const stableKey = gameKey + '|ui:' + JSON.stringify([
       this.rosterTab, this.guideTab, this.gearSubTab, this.tankSubTab, this.dockSubTab,
       this.speciesView, this.guideZoneFilter, this.openPopover, this.expandedFishUid,
-      this.popoverRenamingUid
+      this.popoverRenamingUid, this.ecoExpanded
     ]);
 
     // Live state: bucketed so background ticks never rebuild the DOM every second.
@@ -682,7 +720,9 @@ export class GameUI {
     // DOM structure (tide blessing ready, clean suggestion, badges, hunger count, ...).
     const water = hud.waterQuality ?? 100;
     const liveKey = JSON.stringify({
-      p: activeSheet ? hud.pearls : undefined,
+      // Coarse affordability tier, not raw pearls: aquarium pearls credit every few seconds and a
+      // full rebuild would swallow fast taps (haul "View Tank"/"Cast Again"). Haul keys nothing.
+      p: getSheetPearlKey(activeSheet, hud.pearls, activeSheet ? this.collectPearlCosts(save) : []),
       st: hud.stamina,
       fr: hud.forageCooldownSec <= 0,
       hfc: hud.hungryFishCount,
@@ -859,10 +899,11 @@ export class GameUI {
       feedBtn.type = 'button';
       const noFood = hud.food <= 0;
       feedBtn.className = `fab-pill${noFood ? ' dimmed' : ''}`;
+      feedBtn.setAttribute('aria-label', feedButtonLabel(hud.hungryFishCount, hud.food));
       feedBtn.innerHTML = `
-        <span>🥣</span>
+        <span aria-hidden="true">🥣</span>
         <span>Feed (${hud.food})</span>
-        ${hud.hungryFishCount > 0 ? `<span class="hungry-dot-badge" title="${hud.hungryFishCount} hungry">${hud.hungryFishCount}</span>` : ''}
+        ${hud.hungryFishCount > 0 ? `<span class="hungry-dot-badge" aria-hidden="true" title="${hud.hungryFishCount} hungry">${hud.hungryFishCount}</span>` : ''}
       `;
       feedBtn.addEventListener('click', () => this.actions.onFeed());
       fabWrap.appendChild(feedBtn);
@@ -1011,7 +1052,8 @@ export class GameUI {
         <button type="button" class="btn btn-ghost" data-act="rename">Save</button>
       </div>` : ''}
       ${bondRow(fish)}
-      <div class="popover-actions">
+      <div class="popover-actions popover-actions-3">
+        <button type="button" class="btn btn-primary" data-act="feed-fish" aria-label="Feed ${escapeHtml(fish.nickname || sp.name)}">🥣 Feed</button>
         <button type="button" class="btn btn-ghost" data-act="customize">Dress Up</button>
         <button type="button" class="btn btn-danger${confirming ? ' confirm-release' : ''}" data-act="sell"
           ${canSell ? '' : 'disabled'}>${confirming ? 'Sure?' : 'Sell'} +${sp.sellValue}</button>
@@ -1048,6 +1090,10 @@ export class GameUI {
         this.actions.onCustomizeFish(fish.uid);
       })
     );
+    pop.querySelector('[data-act="feed-fish"]')?.addEventListener('click', () => {
+      this.confirmAction = null;
+      this.actions.onFeedFish(fish.uid);
+    });
     pop.querySelector('[data-act="sell"]')?.addEventListener('click', () => {
       if (!confirming && fishNeedsReleaseConfirm(fish)) {
         this.confirmAction = { action: 'sell', uid: fish.uid };
@@ -2067,7 +2113,7 @@ export class GameUI {
     const daily = save.daily;
     const q = getDailyQuest(daily);
     const quest = this.entry(body, `Dock Daily · ${q.title}`, `
-      ${q.description} · ${daily.progress}/${q.target}${meter(daily.progress, q.target)}
+      ${q.description} · ${clampProgress(daily.progress, q.target)}/${q.target}${meter(clampProgress(daily.progress, q.target), q.target)}
       Reward: ${q.rewardText}${daily.claimed ? '<br>Claimed today - come back tomorrow.' : ''}`);
     if (!daily.claimed) this.action(quest, 'Claim', () => this.actions.onClaimDaily(), !isDailyComplete(daily));
 
@@ -2714,7 +2760,7 @@ export class GameUI {
     panel.appendChild(
       this.makeHeader(
         'Tackle Shop',
-        `${save.pearls} pearls · 🪱 ${save.bait} · 🥣 ${save.food} · ⚡ ${save.stamina}/${maxStamina}`
+        `<span data-live-pearls>${save.pearls}</span> pearls · 🪱 ${save.bait} · 🥣 ${save.food} · ⚡ ${save.stamina}/${maxStamina}`
       )
     );
 
@@ -2855,7 +2901,7 @@ export class GameUI {
     }
     const name = escapeHtml(fish.nickname || sp.name);
     panel.appendChild(
-      this.makeHeader(`Dress Up · ${name}`, `${escapeHtml(sp.name)} · <span class="pearl-dot res-pearl"></span> ${save.pearls} pearls`)
+      this.makeHeader(`Dress Up · ${name}`, `${escapeHtml(sp.name)} · <span class="pearl-dot res-pearl"></span> <span data-live-pearls>${save.pearls}</span> pearls`)
     );
     const body = document.createElement('div');
     body.className = 'sheet-body';
@@ -3209,6 +3255,13 @@ export class GameUI {
     const charge = Math.max(0, Math.min(100, Math.round(hud.tankCharge ?? 0)));
     const evaluation = evaluateTankSynergies(save);
     const hint = getNextSynergyHint(save);
+    const synergySummary = summarizeSynergies(evaluation);
+    const expanded = this.ecoExpanded;
+    const synergyChipsHtml = evaluation.active.length > 0
+      ? `<div class="synergy-chips">${evaluation.active.map((def) =>
+          `<span class="synergy-chip" title="${escapeHtml(`${def.description} ${this.synergyBonusText(def)}`)}">${escapeHtml(def.name)}<small>${escapeHtml(this.synergyBonusText(def))}</small></span>`
+        ).join('')}</div>`
+      : '';
     const harmonyOn = hud.harmonyScore >= HARMONY_STAMINA_REGEN_THRESHOLD;
     const roleSummary = getTankRoleSummary(save);
     const crewPips = TANK_ROLES.map((role) => {
@@ -3249,18 +3302,23 @@ export class GameUI {
         <div class="eco-label"><span>Tide Blessing</span><span data-eco="charge">${hud.tideBlessingReady ? '✨ Blessed Cast Ready!' : `${charge}%`}</span></div>
         <div class="eco-meter charge${hud.tideBlessingReady ? ' ready' : ''}"><span data-eco="charge-fill" style="width:${hud.tideBlessingReady ? 100 : charge}%"></span></div>
       </div>
-      ${crewRowHtml}
       ${hud.oceanBreezeSec > 0
         ? `<div class="breeze-pill">🌊 <strong>Ocean Breeze</strong> <span id="breeze-timer">${formatClock(hud.oceanBreezeSec)}</span><small>+25% Pearls · +50% Bond</small></div>`
         : ''}
-      ${evaluation.active.length > 0
-        ? `<div class="synergy-chips">${evaluation.active.map((def) =>
-            `<span class="synergy-chip" title="${escapeHtml(`${def.description} ${this.synergyBonusText(def)}`)}">${escapeHtml(def.name)}<small>${escapeHtml(this.synergyBonusText(def))}</small></span>`
-          ).join('')}</div>`
-        : ''}
-      ${hint ? `<div class="synergy-hint">Next: ${escapeHtml(hint)}</div>` : ''}
+      <button type="button" class="eco-summary-toggle" data-eco-toggle aria-expanded="${expanded}">
+        <span class="eco-summary-label">${escapeHtml(synergySummary.label)}</span>
+        <span class="eco-summary-action">${expanded ? 'Hide details ▴' : 'Show details ▾'}</span>
+      </button>
+      ${synergySummary.allActive
+        ? '<div class="synergy-hint synergy-harmony">✨ Reef in full harmony</div>'
+        : hint ? `<div class="synergy-hint">Next: ${escapeHtml(hint)}</div>` : ''}
+      ${expanded ? `${synergyChipsHtml}${crewRowHtml}` : ''}
     `;
     card.querySelector('[data-eco-clean]')?.addEventListener('click', () => this.actions.onCleanTank());
+    card.querySelector('[data-eco-toggle]')?.addEventListener('click', () => {
+      this.ecoExpanded = !this.ecoExpanded;
+      this.refresh();
+    });
     this.breezeTimerEl = card.querySelector('#breeze-timer');
     body.appendChild(card);
   }
@@ -3397,6 +3455,7 @@ export class GameUI {
           <div class="hunger-bar-wrap"><div class="hunger-bar-fill" data-hunger-bar="${uid}"></div></div>
         </div>
         <div class="fish-action-row">
+          <button type="button" class="btn btn-ghost${location.kind === 'active' ? '' : ' dimmed'}" data-act="feed-fish" aria-label="Feed ${escapeHtml(f.nickname || sp.name)}">🥣 Feed</button>
           <button type="button" class="btn btn-ghost" data-act="customize">Dress Up</button>
           ${primaryBtnHtml}
           <button type="button" class="btn btn-ghost more-toggle" data-act="more" aria-expanded="${drawerOpen}">More ${drawerOpen ? '▴' : '▾'}</button>
@@ -3436,6 +3495,10 @@ export class GameUI {
         }
         this.confirmReset = false;
         this.refresh();
+      });
+      card.querySelector('[data-act="feed-fish"]')?.addEventListener('click', () => {
+        this.confirmAction = null;
+        this.actions.onFeedFish(f.uid);
       });
       card.querySelector('[data-act="customize"]')?.addEventListener('click', () => {
         this.confirmAction = null;

@@ -53,6 +53,7 @@ import {
   TANKS,
   calculateInactiveWingsPearlRate,
   flipDecor,
+  getAllOwnedFish,
   moveFishBetweenWings,
   removeFishFromAllLocations,
   resetDecorLayout,
@@ -125,6 +126,8 @@ import {
   getClamPearlValue,
   getDecorEffect,
   getEndlessLockReason,
+  getFishFeedBlock,
+  getFishFeedBlockMessage,
   getSupplyPurchaseBlock,
   isLastFish,
   purchaseAccessory,
@@ -372,6 +375,7 @@ export class TideglassGame {
         }
         this.aquarium.dropFoodAt(this.width * (0.28 + Math.random() * 0.44));
       },
+      onFeedFish: (uid) => this.feedFishById(uid),
       onCollectAll: () => {
         audio.unlock();
         this.aquarium.collectAllPearls();
@@ -1311,6 +1315,26 @@ export class TideglassGame {
     this.syncUI();
   }
 
+  /**
+   * Hand-feed one fish (fish card / popover). Reuses the normal flake path so eating still
+   * grants bond XP via onFishFed; the pure gate refuses before any food is spent.
+   */
+  private feedFishById(uid: string): void {
+    audio.unlock();
+    const fish = getAllOwnedFish(this.save).find((f) => f.uid === uid);
+    const name = fish ? (fish.nickname || SPECIES_MAP[fish.speciesId]?.name || 'That fish') : 'That fish';
+    const block = getFishFeedBlock(this.save, uid);
+    if (block) {
+      audio.playEmpty();
+      this.queueToast(getFishFeedBlockMessage(block, name));
+      return;
+    }
+    if (!this.aquarium.feedFishNear(uid)) {
+      audio.playEmpty();
+      this.queueToast(getFishFeedBlockMessage('missing', name));
+    }
+  }
+
   private moveFishToTank(uid: string): void {
     if (isFishOnExpedition(this.save, uid)) {
       audio.playEmpty();
@@ -2001,6 +2025,7 @@ export class TideglassGame {
           this.dirtySave = true;
         }
       }
+      this.aquarium.showHungerCues = !this.photoMode;
       this.aquarium.render(this.ctx, this.save);
     } else {
       this.dive.update(dt);

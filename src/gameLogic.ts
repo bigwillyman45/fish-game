@@ -699,3 +699,41 @@ export function refundInterruptedCast(save: SaveState): InterruptedCastRefund | 
     tideBlessing
   };
 }
+
+// ---------------------------------------------------------------------------
+// Per-fish feeding (fish card / popover "Feed")
+// ---------------------------------------------------------------------------
+
+export type FishFeedBlock = 'missing' | 'on_expedition' | 'stored' | 'other_wing' | 'no_food';
+
+/**
+ * Why a single fish cannot be hand-fed right now, or null when it can. Only fish swimming in the
+ * active wing can eat; stored, scouting and other-wing fish are refused before any food is spent.
+ */
+export function getFishFeedBlock(
+  save: Pick<SaveState, 'tankFish' | 'storedFish' | 'food' | 'expeditions' | 'tankWings'>,
+  uid: string
+): FishFeedBlock | null {
+  if (save.tankFish.some((f) => f.uid === uid)) {
+    return save.food <= 0 ? 'no_food' : null;
+  }
+  if (isFishOnExpedition(save, uid)) return 'on_expedition';
+  if ((save.storedFish ?? []).some((f) => f.uid === uid)) return 'stored';
+  const inOtherWing = Object.values(save.tankWings ?? {}).some((w) => w?.fish.some((f) => f.uid === uid));
+  return inOtherWing ? 'other_wing' : 'missing';
+}
+
+export function getFishFeedBlockMessage(block: FishFeedBlock, name: string): string {
+  switch (block) {
+    case 'no_food':
+      return 'Out of fish food. Forage for free or grab some in the Shop (Supplies)!';
+    case 'on_expedition':
+      return `${name} is away on an expedition and cannot be fed.`;
+    case 'stored':
+      return `${name} is in cove storage. Add them to the tank to feed them.`;
+    case 'other_wing':
+      return `${name} lives in another wing. Switch wings or move them here to feed them.`;
+    default:
+      return 'That fish is not in the tank.';
+  }
+}
