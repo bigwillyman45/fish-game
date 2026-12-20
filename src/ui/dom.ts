@@ -85,6 +85,7 @@ import {
 } from '../data/ecosystem';
 import {
   formatLureOptionLabel,
+  getEndlessLureWarning,
   getBossStatusText,
   getCompanionStateLabel,
   getCompanionToggleLabel,
@@ -119,6 +120,7 @@ import type {
 } from './uiState';
 import {
   COACH_EMPTY_HAUL_TIP,
+  isEmptyHaul,
   shouldPulseReelButton,
   shouldShowDiveHint,
   shouldShowEmptyHaulTip
@@ -1973,6 +1975,7 @@ export class GameUI {
     const endlessLockReason = getEndlessLockReason(save);
     const endlessOpen = endlessLockReason === null;
     const weekMutator = getWeekMutator();
+    const endlessLureWarning = getEndlessLureWarning(save.selectedLure);
     const endlessCard = document.createElement('div');
     endlessCard.className = `zone-card endless-card${endlessOpen ? '' : ' zone-locked'}`;
     endlessCard.innerHTML = `
@@ -1985,6 +1988,7 @@ export class GameUI {
           <span style="opacity:0.75">Your best ${save.endlessMutatorBests?.[weekMutator.id] ?? 0} · ${escapeHtml(describeMutatorRotation())}</span>
         </div>
         ${save.derby.active ? `<div class="zone-warn derby-note">Endless runs don't use Derby casts</div>` : ''}
+        ${endlessLureWarning ? `<div class="zone-warn lure-note">${escapeHtml(endlessLureWarning)}</div>` : ''}
       </div>
       <div class="zone-cta"></div>
     `;
@@ -2202,16 +2206,19 @@ export class GameUI {
     if (extras) body.appendChild(extras);
 
     if (result.catches.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      const showTip = shouldShowEmptyHaulTip(save, result);
-      empty.textContent = formatEmptyHaulLine(showTip);
-      body.appendChild(empty);
-      if (showTip) {
-        const tip = document.createElement('div');
-        tip.className = 'coach-tip';
-        tip.textContent = COACH_EMPTY_HAUL_TIP;
-        body.appendChild(tip);
+      // A subdued leviathan with nothing on the hook is a win: no "Empty hook" line or coaching tip.
+      if (isEmptyHaul(result)) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        const showTip = shouldShowEmptyHaulTip(save, result);
+        empty.textContent = formatEmptyHaulLine(showTip);
+        body.appendChild(empty);
+        if (showTip) {
+          const tip = document.createElement('div');
+          tip.className = 'coach-tip';
+          tip.textContent = COACH_EMPTY_HAUL_TIP;
+          body.appendChild(tip);
+        }
       }
     } else {
       const grid = document.createElement('div');

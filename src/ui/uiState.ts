@@ -223,6 +223,21 @@ export function formatLureOptionLabel(id: LureId, count: number, rankLocked: boo
   return `${def?.name ?? id} ×${n}${suffix}`;
 }
 
+/**
+ * Endless fixes its line at ENDLESS_LINE_METERS and never rolls a Leviathan, so a Deep Diver Lure or
+ * Leviathan Bell equipped for an Endless cast is used up for nothing. Returns a short warning for the
+ * Endless card, or null when the equipped lure (if any) still helps.
+ */
+export function getEndlessLureWarning(lureId: LureId | null | undefined): string | null {
+  const def = lureId ? LURE_MAP[lureId] : undefined;
+  if (!def) return null;
+  const wasted: string[] = [];
+  if ((def.depthBonusM ?? 0) > 0) wasted.push('extra line');
+  if ((def.bossChanceBonus ?? 0) > 0) wasted.push('Leviathan chance');
+  if (wasted.length === 0) return null;
+  return `${def.name}: ${wasted.join(' & ')} has no effect in Endless but the lure is still used up.`;
+}
+
 // ---------------------------------------------------------------------------
 // Expedition dispatch preview (My Fish -> Expeditions form)
 // ---------------------------------------------------------------------------

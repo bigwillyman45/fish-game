@@ -32,15 +32,24 @@ export function shouldShowDiveHint(save: { divesCompleted?: number; divesLost?: 
 }
 
 /**
+ * A haul is "empty" when nothing was landed AND no leviathan was subdued. A landed leviathan
+ * with no fish on the hook is a win, so it must not say "Empty hook this time".
+ */
+export function isEmptyHaul(result: { catches: readonly unknown[]; snapped?: boolean; bossId?: string }): boolean {
+  if (result.catches.length > 0) return false;
+  return !(result.bossId && !result.snapped);
+}
+
+/**
  * Whether the haul sheet shows the empty-hook coaching tip. The save already includes the dive
  * being displayed, so "first 5 dives" means a finished count of 1..5.
  */
 export function shouldShowEmptyHaulTip(
   save: { divesCompleted?: number; divesLost?: number },
-  result: { catches: readonly unknown[]; snapped: boolean; endless?: boolean }
+  result: { catches: readonly unknown[]; snapped: boolean; endless?: boolean; bossId?: string }
 ): boolean {
   if (result.snapped || result.endless) return false;
-  if (result.catches.length > 0) return false;
+  if (!isEmptyHaul(result)) return false;
   return getFinishedDiveCount(save) <= COACH_EMPTY_TIP_DIVES;
 }
 
