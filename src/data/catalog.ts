@@ -220,7 +220,7 @@ export const ZONES: ZoneDef[] = [
   {
     id: 'shallow',
     name: 'Shallow Reef',
-    subtitle: 'Sunlit shoals — jellies patrol below 8m',
+    subtitle: 'Sunlit shoals — jellies patrol below 12m',
     depthLabel: '0m – 48m',
     minLineDepth: 0,
     requiredSkill: 1,
