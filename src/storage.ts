@@ -704,7 +704,9 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
   // Tank Ecosystem (clamped defensively for legacy saves)
   const waterQuality = num(p.waterQuality, 100, 40, 100);
   const tankCharge = num(p.tankCharge, 0, 0, 100);
-  const oceanBreezeUntil = num(p.oceanBreezeUntil, 0, 0);
+  // The buff lasts 5 minutes (OCEAN_BREEZE_DURATION_MS): a far-future stamp (edited save, or a clock
+  // that was moved forward then back) must not grant the +25% pearls / +50% bond buff indefinitely.
+  const oceanBreezeUntil = num(p.oceanBreezeUntil, 0, 0, now + 5 * 60 * 1000);
   const claimedGoals = idList(p.claimedGoals, (id) => Object.hasOwn(REEF_GOAL_MAP, id));
   const pendingCast = sanitizePendingCast(p.pendingCast, now);
 
