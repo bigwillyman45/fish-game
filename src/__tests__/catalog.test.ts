@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOND_TIERS,
+  FEED_BOND_XP,
   FEED_XP_HUNGER_CAP,
   HUNGER_DRAIN_PER_SEC,
   HUNGRY_THRESHOLD,
@@ -15,14 +16,19 @@ import {
 } from '../data/catalog';
 import { discoverAll, freshSave } from './helpers';
 
-describe('feedXpFor', () => {
-  it('gates XP on hunger boundaries', () => {
+describe('feeding rewards', () => {
+  it('gates meaningful-meal player XP on hunger boundaries', () => {
     expect(FEED_XP_HUNGER_CAP).toBe(60);
     expect(feedXpFor(59)).toBe(6);
     expect(feedXpFor(59.99)).toBe(6);
     expect(feedXpFor(60)).toBe(0);
     expect(feedXpFor(100)).toBe(0);
     expect(feedXpFor(0)).toBe(6);
+  });
+
+  it('grants bond XP for every eaten flake', () => {
+    expect(FEED_BOND_XP).toBeGreaterThan(0);
+    expect(FEED_BOND_XP).toBe(6);
   });
 });
 

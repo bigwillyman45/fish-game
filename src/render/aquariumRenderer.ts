@@ -1,6 +1,7 @@
 import { audio } from '../audio';
 import {
   DECOR_MAP,
+  FEED_BOND_XP,
   HUNGER_DRAIN_PER_SEC,
   HUNGRY_THRESHOLD,
   SPECIES_MAP,
@@ -106,7 +107,8 @@ export interface AquariumCallbacks {
   onSelectFish: (fish: FishInstance | null) => void;
   onPendingChanged: (pending: number) => void;
   onTryConsumeFood: () => boolean;
-  onFishFed: (fishUid: string, xpGain: number) => void;
+  /** bondXpGain is granted for every eaten flake; playerXpGain only for a meaningful meal. */
+  onFishFed: (fishUid: string, bondXpGain: number, playerXpGain: number) => void;
   /** Called when the player taps a decorative item placed in the tank. */
   onDecorTapped: (decorId: string) => DecorTapResult;
   onCompanionCollectPearl?: (amount: number) => void;
@@ -1090,8 +1092,8 @@ export class AquariumScene {
         const fl = this.flakes[foodIdx];
         if (fl && Math.hypot(fl.x - s.x, fl.y - s.y) < sp.baseSize * s.sizeFactor * 0.95 + 8) {
           const wasHunger = inst ? inst.hunger : s.hunger;
-          const feedXp = feedXpFor(wasHunger);
-          const meaningfulMeal = feedXp > 0;
+          const playerXp = feedXpFor(wasHunger);
+          const meaningfulMeal = playerXp > 0;
           this.flakes.splice(foodIdx, 1);
           const nextHunger = Math.min(100, wasHunger + 38);
           s.hunger = nextHunger;
@@ -1101,7 +1103,7 @@ export class AquariumScene {
           s.happyTimer = 2.0;
           this.spawnHeart(s.x, s.y - 20);
           this.spawnSparkles(s.x, s.y, '#ffe69e', 4);
-          if (feedXp > 0) this.callbacks.onFishFed(s.uid, feedXp);
+          this.callbacks.onFishFed(s.uid, FEED_BOND_XP, playerXp);
           audio.playEat();
           if (meaningfulMeal && s.hungerTimer <= 0 && this.pearls.length < 16) {
             const bondMult = inst ? getBondPearlMultiplier(inst) * fishPearlBonus(save, inst) : 1;

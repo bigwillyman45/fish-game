@@ -42,13 +42,14 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 
 - **Angler progression:** skill ranks and training, zone unlocks, lures, bobbers, zone mastery, daily quest, weekly Pearl Derby, achievements/titles, Tackle Bench crafting, Harbor Orders, and the Endless Deep Dive.
 - **Zones and dives:** six zones through Thermal Caldera, named rares, leviathan bosses, dive pools, junk items, hazards, and Endless mode.
-- **Aquarium:** bonding, feeding/foraging, naming, dyes/accessories, selling/donating with confirmations, breeding/morphs, visitors, mastery stars, Whopper records, Museum, multiple tank wings, decor placement, companions, Photo Studio, and fish personalities.
+- **Aquarium:** bonding (every eaten flake advances bond XP regardless of hunger), feeding/foraging, naming, dyes/accessories, selling/donating with confirmations, breeding/morphs, visitors, mastery stars, Whopper records, Museum, multiple tank wings, decor placement, companions, Photo Studio, and fish personalities.
 - **Living Ocean:** moon phases, rotating weekly Tide Festivals with a token stall, hourly weather, and charted expeditions for idle fish.
 - **PWA:** offline-capable production build with a network-first navigation service worker and cache-first hashed assets.
 
 ## Behavior contracts and gotchas
 
 - **Saves stay compatible:** `SAVE_VERSION = 4`, storage key stays `tideglass_save_v3`, and `migrateSave` fills new fields defensively. Corrupt saves are backed up under `tideglass_save_v3_backup_<timestamp>` and a fresh tank starts.
+- **Feeding and bonding:** every flake a fish eats grants `FEED_BOND_XP` (6) bond XP regardless of hunger; `AquariumScene` calls `onFishFed(fishUid, bondXpGain, playerXpGain)`. Meaningful meals (`wasHunger < FEED_XP_HUNGER_CAP`, 60) still gate player XP via `feedXpFor` and the immediate bonus pearl drop. Do not re-gate bond progress on hunger.
 - **Breeding:** named rares and festival fish cannot breed; legacy eggs are sanitized during migration/hatch.
 - **Endless:** requires Expert rank, Deep Trench unlocked, and skill >= 225.
 - **Aquarium pearl drops:** live drops must use the same multiplier stack as `calculateTankPearlRate` (decor x level x collection x museum).
@@ -59,8 +60,8 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 
 ## Testing notes
 
-- `npm test` runs 15 Vitest files / 315 tests at the current revision. `npm run build` also runs `tsc --noEmit`.
-- Tests cover progression, economy, fishing, catalog, customization, storage migration, achievements, hatchery, ocean/weather/festivals, drops 4-6, dive smoke, and adviser regression cases.
+- `npm test` runs 16 Vitest files / 318 tests at the current revision. `npm run build` also runs `tsc --noEmit`.
+- Tests cover progression, economy, fishing, catalog, feeding/bonding, customization, storage migration, achievements, hatchery, ocean/weather/festivals, drops 4-6, dive smoke, and adviser regression cases.
 - For a production smoke check, run `npm run preview` and open <http://127.0.0.1:4173/>. A fresh save should show the Tank HUD with 10 pearls and 4 food, the Fish dock tab should open "Cast Your Line", and casting Shallow Reef should enter the dive with 0 console errors.
 - The dev server does not register the service worker; test install/offline behavior with `npm run preview` or another static host.
 

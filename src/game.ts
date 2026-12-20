@@ -212,19 +212,19 @@ export class TideglassGame {
         this.syncUI();
         return true;
       },
-      onFishFed: (fishUid, xpGain) => {
-        if (xpGain <= 0) return;
+      onFishFed: (fishUid, bondXpGain, playerXpGain) => {
+        if (bondXpGain <= 0) return;
         const fish = this.save.tankFish.find((f) => f.uid === fishUid);
         if (fish) {
           const before = getBondTier(fish.xp).tier;
-          fish.xp += xpGain;
+          fish.xp += bondXpGain;
           const after = getBondTier(fish.xp);
           if (after.tier > before) {
             const label = fish.nickname || SPECIES_MAP[fish.speciesId]?.name || 'Your fish';
             this.ui.showToast(`${label} is now a ${after.name}!`);
           }
         }
-        this.grantXp(xpGain);
+        if (playerXpGain > 0) this.grantXp(playerXpGain);
         this.dirtySave = true;
         this.syncUI();
       },

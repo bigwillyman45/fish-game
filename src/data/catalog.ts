@@ -24,14 +24,15 @@ export const FORAGE_COOLDOWN_SECONDS = 25; // Emergency +1 worm & +1 food when b
 // Hunger & feeding tuning
 export const HUNGER_DRAIN_PER_SEC = 0.12; // ~6.5 min from 90 to 35 (cozy, not nagging)
 export const HUNGRY_THRESHOLD = 35; // below this fish produce only 25% pearls
-export const FEED_XP_HUNGER_CAP = 60; // XP is only granted for a meaningful meal
+export const FEED_XP_HUNGER_CAP = 60; // player XP and bonus pearls require a meaningful meal
+export const FEED_BOND_XP = 6; // every eaten flake advances bonding, even for a full fish
 
-/** XP granted for one flake eaten at the given hunger. 0 when the fish was already full-ish. */
+/** Player XP for one meaningful meal. 0 when the fish was already full-ish. */
 export function feedXpFor(wasHunger: number): number {
-  return wasHunger < FEED_XP_HUNGER_CAP ? 6 : 0;
+  return wasHunger < FEED_XP_HUNGER_CAP ? FEED_BOND_XP : 0;
 }
 
-// Fish bonding (grows from gated feeding XP stored in fish.xp)
+// Fish bonding (grows every time a fish eats, stored in fish.xp)
 export interface BondTier {
   tier: number;
   name: string;

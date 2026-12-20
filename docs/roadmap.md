@@ -8,7 +8,7 @@ This roadmap tracks Tideglass's completed foundation and planned content drops. 
 
 - **Progression & Fishing Profession**: Angler Skill ladder (Apprentice → Artisan → Master, cap 375), Zone Mastery, Reel Line up to 450m, Hook Rig starting at 2 fish/cast (max 8), 4 consumable Lures, 6 permanent Bobbers, Quick Tug & Steady Line abilities, Iron Leader Shield charges, Dock Daily quest, Weekly 10-cast Pearl Derby, and 26 Achievements with equippable Titles.
 - **Zones & Species**: 5 Zones (Shallow Reef, Kelp Forest, Sunken Ship, Deep Trench, Coral Cathedral), 26 Field Guide species, 5 Named Rares, 3 weekly Festival species, 5 Leviathans with Trophy drops, Endless Deep Dive (420m), and 6 Dock Junk items.
-- **Aquarium, Care & Customization**: Feeding XP gate & Bond tiers, inline renaming in tank popover & roster, Sell confirm protections, 7 Colour Sets (Dyes), 7 Accessories (including None), 12 Decor items (with interactive tap effects), 5 Tank Themes, and Photo Mode.
+- **Aquarium, Care & Customization**: Feeding bond progression & Bond tiers, meaningful-meal player XP/pearl bonus, inline renaming in tank popover & roster, Sell confirm protections, 7 Colour Sets (Dyes), 7 Accessories (including None), 12 Decor items (with interactive tap effects), 5 Tank Themes, and Photo Mode.
 - **Hatchery & Living Ocean**: 5 Colour Morphs (Natural → Prismatic), egg breeding & cooldowns (Seahorse Carousel speed bonus), Whopper size records (≥1.15×), 6 daily Tank Visitors & Postcards, real-time Moon Phases, rotating weekly Tide Festivals, species Mastery Stars, and the Harbor Museum (milestones to 3,200 fame).
 - **Crafting**: Tackle Bench with 5 permanent trophy recipes.
 

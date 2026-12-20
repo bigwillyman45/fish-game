@@ -17,9 +17,9 @@ content, and the aquarium-side cozy features.
    named rare per zone.
 4. **Reasons to come back.** A deterministic Dock Daily, a weekly 10-cast
    Pearl Derby, and titles/achievements that show off in the HUD.
-5. **Aquarium life.** Fish bonding and nicknames from gated feeding XP,
-   interactive decor you can tap in the tank, a photo mode, and permanent tank
-   pearl bonuses for completing a zone's collection.
+5. **Aquarium life.** Fish bonding and nicknames from feeding (every eaten
+   flake advances bond XP), interactive decor you can tap in the tank, a photo
+   mode, and permanent tank pearl bonuses for completing a zone's collection.
 6. **A testable foundation.** Fair economy, stable sheets, backed-up saves,
    updatable service worker, debug tools and automated tests.
 
@@ -222,10 +222,14 @@ Derby Champion and Master Angler.
 
 ### 9.1 Fish bonding and nicknames
 
-- `fish.xp` only grows from meaningful meals: `feedXpFor(wasHunger)` returns 6
-  XP when `wasHunger < 60`, else 0. The aquarium only calls `onFishFed` when
-  XP is granted; a fish still eats flakes and gains hunger, it just learns
-  nothing new.
+- `fish.xp` grows every time a fish eats: each eaten flake grants
+  `FEED_BOND_XP` (6) bond XP regardless of the fish's hunger, so feeding a fish
+  at any hunger visibly advances its bond tier. The aquarium calls
+  `onFishFed(fishUid, bondXpGain, playerXpGain)` for every eaten flake.
+- Meaningful meals still gate the extras: `feedXpFor(wasHunger)` returns 6
+  player XP when `wasHunger < 60`, else 0, and only meaningful meals can drop
+  the immediate bonus pearl. A full fish still eats flakes, gains hunger and
+  bond XP, but grants no player XP or bonus pearl for that flake.
 - Bond tiers (`BOND_TIERS`): New Friend 0 XP, Buddy 24 (+5%), Companion 72
   (+10%), Beloved 144 (+18%), Soulmate 240 (+28%). Bonus applies to that
   fish's pearl output in `calculateTankPearlRate` and in the aquarium pearl
@@ -273,7 +277,8 @@ Shown in the Field Guide zone headers.
 
 ## 10. Foundations included in this change
 
-- **Feed XP gate** (`feedXpFor`) as described above.
+- **Feeding rewards** (`FEED_BOND_XP`, `feedXpFor`) as described above: bond XP
+  on every eaten flake, with player XP and bonus pearls gated to meaningful meals.
 - **Hunger tuning.** `HUNGER_DRAIN_PER_SEC = 0.12`, `HUNGRY_THRESHOLD = 35`
   defined once in `catalog.ts` and used everywhere. Starter fish hunger is 90.
   Offline hunger drain is 0.2 per capped minute (max -48).
@@ -345,8 +350,10 @@ Automated (Vitest, `npm test`):
   ids, NaN pearls, skill seeding per unlocked zone; `loadSave` with a stubbed
   localStorage backing up garbage JSON and returning defaults; round-trip of a
   fresh v4 save.
-- `catalog`: `feedXpFor` boundaries (59 -> 6, 60 -> 0), bond tiers, bond pearl
-  multiplier, collection bonus.
+- `catalog`: `feedXpFor` boundaries (59 -> 6, 60 -> 0), `FEED_BOND_XP`, bond
+  tiers, bond pearl multiplier, collection bonus.
+- `feedingBond`: a full fish and a hungry fish both advance bond XP when they eat
+  a flake; only the hungry fish also grants meaningful-meal player XP.
 - `fishing`: rank caps and next-rank data, rod bonus thresholds, mastery,
   `applyLuckShift` bounds, `getJunkChance`, `getNamedRareChance`, daily
   determinism per date key, derby week key / rollover / tiers / dive score,

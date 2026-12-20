@@ -41,7 +41,7 @@ The Vitest suite covers progression, economy, fishing, storage migrations, aquar
 ## How to play
 
 - **Bottom dock:** switch between Tank, Fish (choose a reef zone and cast), the Field Guide, and the Shop. The top HUD shows pearls, supplies, weather, the weekly festival, and Angler rank.
-- **Aquarium:** tap a fish to open its card and feed, rename, customize, sell, or donate it. Use the Feed and Forage buttons by the tank, the Arrange button to move decor, and the camera button for Photo Mode.
+- **Aquarium:** tap a fish to open its card and feed, rename, customize, sell, or donate it. Feeding always advances bond XP, even when the fish is already full; meaningful meals below 60 hunger also grant player XP and a chance at a bonus pearl. Use the Feed and Forage buttons by the tank, the Arrange button to move decor, and the camera button for Photo Mode.
 - **Diving:** drag left or right with a mouse or finger to steer the hook and dodge hazards. Hooking a fish while sinking starts the reel-up; you can hook more fish on the way up until the hook is full. Press Reel to return early.
 - **Abilities:** Tug (also `Space`) and Steady (also `Q` or `E`) unlock as you level. Tug also parries leviathan lunges during boss fights.
 - **Saving:** progress saves automatically in this browser's `localStorage` under `tideglass_save_v3`. Clearing site data resets the game.
