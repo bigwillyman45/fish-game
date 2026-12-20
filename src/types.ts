@@ -292,6 +292,12 @@ export interface SaveState {
    * dive ends legitimately, and refunded once on load when a reload/crash interrupted the dive.
    */
   pendingCast?: PendingCastSpend | null;
+
+  // --- Soundscape (Drop 7; old saves omit these) ---
+  /** Ocean ambience bed on/off, independent of the global mute. Defaults to true. */
+  ambienceOn?: boolean;
+  /** Music Shell melody: 0 = off, 1..4 = melodies (see soundscape.MELODIES). */
+  musicShellTrack?: number;
 }
 
 /** Exactly what one cast spent, captured BEFORE the dive runs (see beginPendingCast). */

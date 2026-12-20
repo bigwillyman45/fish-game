@@ -1,6 +1,7 @@
 // Side-effect import: wires the tank->dive bonus provider into fishing.ts.
 // (Must be a separate import; ecosystem.ts stays function-body-only with storage.)
 import './data/ecosystem';
+import { sanitizeAmbienceOn, sanitizeMusicTrack } from './soundscape';
 import { createVisitorState, isMorph, VISITORS } from './data/hatchery';
 import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
 import {
@@ -152,6 +153,8 @@ export function createDefaultSave(): SaveState {
     divesCompleted: 0,
     divesLost: 0,
     muted: false,
+    ambienceOn: true,
+    musicShellTrack: 0,
     lastSavedAt: now,
     anglerSkill: 1,
     skillRank: 0,
@@ -775,6 +778,8 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     divesCompleted: int(p.divesCompleted, 0, 0),
     divesLost: int(p.divesLost, 0, 0),
     muted: p.muted === true,
+    ambienceOn: sanitizeAmbienceOn(p.ambienceOn),
+    musicShellTrack: sanitizeMusicTrack(p.musicShellTrack),
     lastSavedAt: num(p.lastSavedAt, now, 0),
     anglerSkill,
     skillRank,

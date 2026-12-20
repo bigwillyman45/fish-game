@@ -29,6 +29,7 @@ import {
   startExpedition
 } from './data/expeditions';
 import { audio } from './audio';
+import { musicTrackName, nextMusicTrack, sanitizeMusicTrack } from './soundscape';
 import { DYE_MAP } from './data/customization';
 import type { AccessoryId, DyeId } from './data/customization';
 import { CRAFT_MAP } from './data/crafting';
@@ -222,6 +223,7 @@ export class TideglassGame {
     const loaded = loadAndPersistIfNew();
     this.save = loaded.state;
     audio.setMuted(this.save.muted);
+    audio.setAmbienceEnabled(this.save.ambienceOn !== false);
 
     this.aquarium = new AquariumScene({
       onCollectPearl: (amount) => {
@@ -359,6 +361,18 @@ export class TideglassGame {
         audio.setMuted(this.save.muted);
         if (!this.save.muted) audio.playTap();
         this.dirtySave = true;
+        this.syncUI();
+      },
+      onToggleAmbience: () => {
+        audio.unlock();
+        this.save.ambienceOn = this.save.ambienceOn === false;
+        audio.setAmbienceEnabled(this.save.ambienceOn);
+        this.dirtySave = true;
+        this.syncUI();
+      },
+      onCycleMusicShell: () => {
+        audio.unlock();
+        this.cycleMusicShell();
         this.syncUI();
       },
       onFeed: () => {
@@ -1753,13 +1767,40 @@ export class TideglassGame {
     this.syncUI();
   }
 
+  /** Advance the Music Shell melody (off -> 1..N -> off), persist it and toast the new choice. */
+  private cycleMusicShell(): void {
+    this.save.musicShellTrack = nextMusicTrack(this.save.musicShellTrack ?? 0);
+    this.dirtySave = true;
+    this.syncAudioScape();
+    this.queueToast(`Music Shell: ${musicTrackName(this.save.musicShellTrack)}`);
+  }
+
+  /** Push mode/depth/music state into the audio engine. Idempotent and cheap; called every UI tick. */
+  private syncAudioScape(): void {
+    if (this.mode === 'dive') {
+      const s = this.dive.getLiveStats();
+      const max = s.maxLineDepth || getMaxLineDepth(this.save.upgrades.line);
+      audio.setAmbienceContext('dive', max > 0 ? s.depth / max : 0);
+    } else {
+      audio.setAmbienceContext('aquarium', 0);
+    }
+    const shellPlaced = this.mode === 'aquarium' && this.save.activeDecor.includes('music_shell');
+    audio.setMusicTrack(shellPlaced ? sanitizeMusicTrack(this.save.musicShellTrack) : 0);
+  }
+
   private handleDecorTap(decorId: string): DecorTapResult {
     const def = DECOR_MAP[decorId];
     const effect = def ? getDecorEffect(def.kind) : 'sparkle';
     if (!def) return { triggered: false, effect };
     const now = Date.now();
     const readyAt = this.decorCooldowns.get(decorId) ?? 0;
-    if (now < readyAt) {
+    const isMusicShell = decorId === 'music_shell';
+    // Every tap on the Music Shell cycles its melody; the cooldown only gates the tank-charge reward.
+    if (isMusicShell) {
+      this.cycleMusicShell();
+      if (now < readyAt) return { triggered: false, effect };
+    }
+    if (!isMusicShell && now < readyAt) {
       const secs = Math.ceil((readyAt - now) / 1000);
       const message = `${def.name} is resting (${secs}s)`;
       this.queueToast(message);
@@ -1769,7 +1810,7 @@ export class TideglassGame {
     const result: DecorTapResult = { triggered: true, effect };
     if (effect === 'pearl') {
       result.pearlValue = getClamPearlValue(calculateTankPearlRate(this.save));
-    } else if (effect === 'tune') {
+    } else if (effect === 'tune' && !isMusicShell) {
       [1, 1.25, 1.5].forEach((pitch, i) => window.setTimeout(() => audio.playBubble(pitch), i * 140));
     } else if (effect === 'bloom') {
       for (const f of this.save.tankFish) f.hunger = Math.min(100, f.hunger + 5);
@@ -2045,6 +2086,7 @@ export class TideglassGame {
       this.uiTickTimer = 0;
       this.processStaminaRegen();
       this.refreshTimedStates();
+      this.syncAudioScape();
       this.syncUI();
     }
 

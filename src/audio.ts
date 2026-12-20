@@ -1,11 +1,99 @@
 import type { Rarity } from './types';
+import {
+  ambienceTargets,
+  generateBrownNoise,
+  getMelody,
+  makeLoopableNoise,
+  melodyNoteAt,
+  melodyStepSeconds,
+  nextChimeDelay,
+  pickAmbientEvent,
+  planSteps,
+  quantizeDepth,
+  sanitizeMusicTrack,
+  type AmbienceMode,
+  type AmbienceTargets,
+  type Melody
+} from './soundscape';
 
-class CozyAudio {
+/** Scheduler cadence and how far ahead (AudioContext seconds) notes are queued. */
+const TICK_MS = 250;
+const LOOKAHEAD_SEC = 1.2;
+/** Master level of the ambience bus before flavour scaling. */
+const AMBIENCE_BASE_LEVEL = 0.5;
+const MUSIC_LEVEL = 0.8;
+
+interface AmbienceGraph {
+  out: GainNode;
+  noise: AudioBufferSourceNode;
+  filter: BiquadFilterNode;
+  lfos: OscillatorNode[];
+}
+
+export class CozyAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
 
+  // --- Soundscape state (all of it is inert until a context exists and is running) ---
+  private ambienceOn = true;
+  private hidden = false;
+  private mode: AmbienceMode = 'aquarium';
+  private depth = 0;
+  private track = 0;
+  private amb: AmbienceGraph | null = null;
+  private ambWanted = false;
+  private ambTeardown: ReturnType<typeof setTimeout> | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private chimeAt = 0;
+  private musicBus: GainNode | null = null;
+  private musicTrackPlaying = 0;
+  private musicNextTime = 0;
+  private musicStep = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  constructor() {
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        this.hidden = document.hidden;
+        this.sync();
+      });
+    }
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
+    this.sync();
+  }
+
+  /** Independent of SFX: toggles only the ocean bed (and its chimes). */
+  setAmbienceEnabled(on: boolean): void {
+    this.ambienceOn = on;
+    this.sync();
+  }
+
+  isAmbienceEnabled(): boolean {
+    return this.ambienceOn;
+  }
+
+  /** Light flavour hint: aquarium vs dive, plus a 0..1 depth (deeper = darker). Cheap to call often. */
+  setAmbienceContext(mode: AmbienceMode, depth01 = 0): void {
+    const d = quantizeDepth(depth01);
+    if (mode === this.mode && d === this.depth) return;
+    this.mode = mode;
+    this.depth = d;
+    this.applyFlavour(2.5);
+  }
+
+  /** Music Shell melody: 0 = off, 1..N = MELODIES. Safe to call every UI tick. */
+  setMusicTrack(track: number): void {
+    const t = sanitizeMusicTrack(track);
+    if (t === this.track) return;
+    this.track = t;
+    this.sync();
+  }
+
+  getMusicTrack(): number {
+    return this.track;
   }
 
   isMuted(): boolean {
@@ -22,8 +110,267 @@ class CozyAudio {
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      this.ctx.resume().then(() => this.sync()).catch(() => {});
     }
+    if (this.ctx && !this.ctx.onstatechange) this.ctx.onstatechange = () => this.sync();
+    this.sync();
+  }
+
+  // -------------------------------------------------------------------------
+  // Soundscape (ambient bed + Music Shell)
+  // -------------------------------------------------------------------------
+
+  private flavour(): AmbienceTargets {
+    return ambienceTargets(this.mode, this.depth);
+  }
+
+  /** Reconcile desired state (mute, toggles, tab visibility, ctx state) with the audio graph. */
+  private sync(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const audible = ctx.state === 'running' && !this.muted && !this.hidden;
+    const wantAmb = audible && this.ambienceOn;
+    const wantMusic = audible && this.track > 0;
+    this.setAmbience(ctx, wantAmb);
+    this.setMusic(ctx, wantMusic);
+    const needTimer = wantAmb || wantMusic;
+    if (needTimer && this.timer === null) {
+      this.timer = setInterval(() => this.tick(), TICK_MS);
+    } else if (!needTimer && this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private noise(ctx: AudioContext): AudioBuffer {
+    if (!this.noiseBuffer) {
+      const fade = Math.floor(ctx.sampleRate * 0.25);
+      const data = makeLoopableNoise(generateBrownNoise(Math.floor(ctx.sampleRate * 4) + fade), fade);
+      const buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+      buf.getChannelData(0).set(data);
+      this.noiseBuffer = buf;
+    }
+    return this.noiseBuffer;
+  }
+
+  private buildAmbience(ctx: AudioContext): AmbienceGraph {
+    const f = this.flavour();
+    const out = ctx.createGain();
+    out.gain.value = 0;
+    out.connect(ctx.destination);
+
+    const swell = ctx.createGain();
+    swell.gain.value = 0.7;
+    swell.connect(out);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = f.cutoffHz;
+    filter.Q.value = 0.6;
+    filter.connect(swell);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noise(ctx);
+    noise.loop = true;
+    noise.connect(filter);
+    noise.start();
+
+    // Slow LFOs: one sweeps the filter (the "current"), one swells the volume.
+    const lfoFilter = ctx.createOscillator();
+    lfoFilter.frequency.value = 0.07;
+    const lfoFilterDepth = ctx.createGain();
+    lfoFilterDepth.gain.value = 130;
+    lfoFilter.connect(lfoFilterDepth);
+    lfoFilterDepth.connect(filter.frequency);
+    lfoFilter.start();
+
+    const lfoSwell = ctx.createOscillator();
+    lfoSwell.frequency.value = 0.043;
+    const lfoSwellDepth = ctx.createGain();
+    lfoSwellDepth.gain.value = 0.28;
+    lfoSwell.connect(lfoSwellDepth);
+    lfoSwellDepth.connect(swell.gain);
+    lfoSwell.start();
+
+    return { out, noise, filter, lfos: [lfoFilter, lfoSwell] };
+  }
+
+  private setAmbience(ctx: AudioContext, want: boolean): void {
+    const now = ctx.currentTime;
+    if (want) {
+      if (this.ambTeardown !== null) {
+        clearTimeout(this.ambTeardown);
+        this.ambTeardown = null;
+      }
+      if (!this.amb) {
+        this.amb = this.buildAmbience(ctx);
+        this.chimeAt = 0;
+      }
+      if (!this.ambWanted) {
+        this.ambWanted = true;
+        const g = this.amb.out.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(g.value, now);
+        g.setTargetAtTime(AMBIENCE_BASE_LEVEL * this.flavour().level, now, 1.2);
+      }
+      return;
+    }
+    if (!this.ambWanted && !this.amb) return;
+    this.ambWanted = false;
+    const amb = this.amb;
+    if (!amb) return;
+    if (ctx.state === 'running') {
+      const g = amb.out.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(g.value, now);
+      g.setTargetAtTime(0, now, 0.45);
+      if (this.ambTeardown === null) {
+        this.ambTeardown = setTimeout(() => {
+          this.ambTeardown = null;
+          if (!this.ambWanted) this.teardownAmbience();
+        }, 2600);
+      }
+    } else {
+      this.teardownAmbience();
+    }
+  }
+
+  private teardownAmbience(): void {
+    const amb = this.amb;
+    this.amb = null;
+    if (!amb) return;
+    try {
+      amb.noise.stop();
+      amb.lfos.forEach((o) => o.stop());
+    } catch {
+      // Already stopped.
+    }
+    amb.out.disconnect();
+  }
+
+  private applyFlavour(tau: number): void {
+    const ctx = this.ctx;
+    const amb = this.amb;
+    if (!ctx || !amb || ctx.state !== 'running') return;
+    const f = this.flavour();
+    const now = ctx.currentTime;
+    amb.filter.frequency.setTargetAtTime(f.cutoffHz, now, tau);
+    if (this.ambWanted) amb.out.gain.setTargetAtTime(AMBIENCE_BASE_LEVEL * f.level, now, tau);
+  }
+
+  private dropMusicBus(ctx: AudioContext | null): void {
+    const bus = this.musicBus;
+    this.musicBus = null;
+    this.musicTrackPlaying = 0;
+    if (!bus) return;
+    if (ctx && ctx.state === 'running') {
+      bus.gain.cancelScheduledValues(ctx.currentTime);
+      bus.gain.setTargetAtTime(0, ctx.currentTime, 0.06);
+      setTimeout(() => bus.disconnect(), 800);
+    } else {
+      bus.disconnect();
+    }
+  }
+
+  private setMusic(ctx: AudioContext, want: boolean): void {
+    if (!want) {
+      if (this.musicBus) this.dropMusicBus(ctx);
+      return;
+    }
+    if (this.musicBus && this.musicTrackPlaying === this.track) return;
+    // New track (or first start): fresh bus so queued notes of the old melody are cut off.
+    this.dropMusicBus(ctx);
+    const bus = ctx.createGain();
+    bus.gain.value = 0;
+    bus.connect(ctx.destination);
+    bus.gain.setTargetAtTime(MUSIC_LEVEL, ctx.currentTime, 0.4);
+    this.musicBus = bus;
+    this.musicTrackPlaying = this.track;
+    this.musicStep = 0;
+    this.musicNextTime = ctx.currentTime + 0.25;
+  }
+
+  /** Lookahead scheduler: runs every TICK_MS and queues events on the AudioContext clock. */
+  private tick(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    if (this.amb && this.ambWanted) {
+      const f = this.flavour();
+      if (this.chimeAt === 0 || this.chimeAt < now - 1) this.chimeAt = now + nextChimeDelay(f);
+      while (this.chimeAt < now + LOOKAHEAD_SEC) {
+        this.playAmbientEvent(ctx, this.amb.out, this.chimeAt, f);
+        this.chimeAt += nextChimeDelay(f);
+      }
+    }
+    const melody = this.musicBus ? getMelody(this.musicTrackPlaying) : null;
+    if (melody && this.musicBus) {
+      const plan = planSteps(now, this.musicNextTime, this.musicStep, melodyStepSeconds(melody), LOOKAHEAD_SEC);
+      for (const ev of plan.events) this.playMelodyStep(ctx, this.musicBus, melody, ev.step, ev.time);
+      this.musicNextTime = plan.nextTime;
+      this.musicStep = plan.nextStep;
+    }
+  }
+
+  private playAmbientEvent(ctx: AudioContext, dest: AudioNode, t0: number, f: AmbienceTargets): void {
+    const ev = pickAmbientEvent(f);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    if (ev.kind === 'bubble') {
+      osc.frequency.setValueAtTime(ev.freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(ev.freq * 1.8, t0 + 0.12);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.05, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + 0.16);
+      return;
+    }
+    // Distant chime: soft attack, long quiet decay, a faint octave partial.
+    osc.frequency.setValueAtTime(ev.freq, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.045, t0 + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.6);
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.start(t0);
+    osc.stop(t0 + 2.7);
+    const partial = ctx.createOscillator();
+    const pGain = ctx.createGain();
+    partial.type = 'triangle';
+    partial.frequency.setValueAtTime(ev.freq * 2, t0);
+    pGain.gain.setValueAtTime(0.0001, t0);
+    pGain.gain.linearRampToValueAtTime(0.012, t0 + 0.03);
+    pGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.2);
+    partial.connect(pGain);
+    pGain.connect(dest);
+    partial.start(t0);
+    partial.stop(t0 + 1.3);
+  }
+
+  private playMelodyStep(ctx: AudioContext, dest: AudioNode, m: Melody, step: number, t0: number): void {
+    const freq = melodyNoteAt(m, step);
+    if (freq === null) return;
+    const ring = melodyStepSeconds(m) * 3.2;
+    const voice = (f: number, peak: number, wave: OscillatorType): void => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(f, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(peak, t0 + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + ring);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(t0);
+      osc.stop(t0 + ring + 0.03);
+    };
+    voice(freq, m.gain, m.wave);
+    // Soft low root under the first beat of each bar for warmth.
+    if (step % m.steps.length === 0) voice(m.rootHz / 2, m.gain * 0.8, 'sine');
   }
 
   private ready(): AudioContext | null {
