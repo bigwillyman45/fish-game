@@ -2341,3 +2341,70 @@ div.swatch-face { cursor: default; }
 }
 .eco-summary-action { font: 600 11px var(--font-body); color: var(--accent-aqua); white-space: nowrap; }
 .synergy-hint.synergy-harmony { color: #ffe9a8; font-weight: 700; }
+/* Phase 1 fishing: first-dive coaching, Derby progress */
+.dive-hint.dive-hint-coach {
+  border-radius: 16px;
+  text-align: center;
+  line-height: 1.35;
+  max-width: 92%;
+  animation-duration: 9s;
+}
+.surface-btn.reel-pulse {
+  animation: reelPulse 0.9s ease-in-out infinite;
+  border-color: #fff4c4;
+}
+@keyframes reelPulse {
+  0%, 100% { box-shadow: 0 6px 16px rgba(18, 12, 18, 0.35), 0 0 0 0 rgba(255, 236, 160, 0.75); }
+  50% { box-shadow: 0 6px 16px rgba(18, 12, 18, 0.35), 0 0 0 10px rgba(255, 236, 160, 0); }
+}
+.coach-tip {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(85, 230, 224, 0.12);
+  border: 1px solid rgba(85, 230, 224, 0.34);
+  color: var(--text-main);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.derby-progress {
+  margin: 8px 0 2px;
+}
+.derby-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(5, 24, 40, 0.6);
+  border: 1px solid rgba(255, 212, 102, 0.35);
+  overflow: visible;
+}
+.derby-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ffd466, #ffae4a);
+}
+.derby-tick {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  margin-left: -1px;
+  background: rgba(255, 255, 255, 0.5);
+}
+.derby-tick.reached {
+  background: #fff4c4;
+}
+.derby-bar-note {
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.zone-warn.derby-note {
+  color: #ffe89e;
+}
+@media (prefers-reduced-motion: reduce) {
+  .surface-btn.reel-pulse {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(255, 236, 160, 0.8);
+  }
+}

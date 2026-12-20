@@ -928,7 +928,10 @@ export class TideglassGame {
     const lure = getEquippedLureDef(this.save);
     if (lure) {
       this.save.lures[lure.id] = Math.max(0, (this.save.lures[lure.id] ?? 0) - 1);
-      if (this.save.lures[lure.id] <= 0) this.save.selectedLure = null;
+      if (this.save.lures[lure.id] <= 0) {
+        this.save.selectedLure = null;
+        this.queueToast(`Last ${lure.name} used`);
+      }
     }
     const maxStamina = getMaxStamina(this.save.upgrades.stamina);
     const wasFull = this.save.stamina >= maxStamina;

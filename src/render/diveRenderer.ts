@@ -913,10 +913,11 @@ export class DiveScene {
       this.updraftTimer = 2.6;
       this.invulnTimer = Math.max(this.invulnTimer, 0.65);
       let depthGained = 0;
-      if (this.phase === 'descending') {
-        const capDepth = this.endless ? ENDLESS_LINE_METERS : zone.maxDepthMeters;
+      // Endless lines already start at their cap, so the depth bonus is skipped there (speed-only).
+      if (this.phase === 'descending' && !this.endless) {
+        const capDepth = zone.maxDepthMeters;
         const prevDepth = this.maxLineDepth;
-        this.maxLineDepth = Math.min(capDepth, this.maxLineDepth + (this.endless ? 12 : 6));
+        this.maxLineDepth = Math.min(capDepth, this.maxLineDepth + 6);
         depthGained = this.maxLineDepth - prevDepth;
         this.maxLinePx = Math.min(this.columnPx, this.maxLineDepth * PX_PER_METER);
       }

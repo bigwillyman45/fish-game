@@ -76,7 +76,7 @@ describe('D-02 concise lure picker labels (name + count + rank hint)', () => {
   });
 
   it('dom.ts renders options via the helper and keeps B-04 refusal snap-back', () => {
-    expect(domSource).toContain('formatLureOptionLabel(id, save.lures[id] ?? 0, rankLocked)');
+    expect(domSource).toContain('formatLureOptionLabel(id, save.lures[id] ?? 0, false)');
     expect(domSource).not.toContain('${def?.icon ?? \'\'} ${def?.name ?? id} ×');
     expect(domSource).toContain('el.value = save.selectedLure ?? \'\';');
     expect(domSource).toContain('this.actions.onSelectLure(value ? (value as LureId) : null);');

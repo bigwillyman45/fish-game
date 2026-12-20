@@ -47,7 +47,9 @@ import {
   countDiscoveredSpecies,
   getEffectiveLineDepth,
   getEndlessLockReason,
-  getSupplyPurchaseBlock
+  getDerbyProgress,
+  getSupplyPurchaseBlock,
+  groupLuresByReadiness
 } from '../gameLogic';
 import {
   breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
@@ -103,6 +105,12 @@ import type {
   SpeciesView,
   TankSubTab
 } from './uiState';
+import {
+  COACH_EMPTY_HAUL_TIP,
+  shouldPulseReelButton,
+  shouldShowDiveHint,
+  shouldShowEmptyHaulTip
+} from './coaching';
 import { getFishThumbnail } from '../render/fishRenderer';
 import { PHOTO_FRAMES, composeTankPhoto, formatPhotoCaption } from '../render/photoStudio';
 import type {
@@ -259,7 +267,7 @@ export class GameUI {
   private photoFrame: PhotoFrameId = 'none';
   private photoStamp = true;
   /** Pending 2-tap sell/donate confirmation. Action-scoped so Sell then Donate never confirms Donate. */
-  private confirmAction: { action: 'sell' | 'donate'; uid: string } | null = null;
+  private confirmAction: { action: 'sell' | 'donate' | 'derby'; uid: string } | null = null;
   private drafts = new Map<string, string>();
   private collectPillEl: HTMLButtonElement | null = null;
   private hungerRefs = new Map<string, { bar: HTMLElement; label: HTMLElement }>();
@@ -301,6 +309,8 @@ export class GameUI {
   private diveCatchEl: HTMLElement | null = null;
   private diveShieldEl: HTMLElement | null = null;
   private reelBtnEl: HTMLButtonElement | null = null;
+  /** First-dive coaching is active for the current dive (patched in place, never in the render key). */
+  private reelCoachActive = false;
   private tugBtnEl: HTMLButtonElement | null = null;
   private tugSubEl: HTMLElement | null = null;
   private steadyBtnEl: HTMLButtonElement | null = null;
@@ -361,6 +371,10 @@ export class GameUI {
     if (this.reelBtnEl) {
       this.reelBtnEl.disabled = hud.divePhase !== 'descending';
       this.reelBtnEl.style.opacity = hud.divePhase === 'descending' ? '1' : '0.45';
+      this.reelBtnEl.classList.toggle(
+        'reel-pulse',
+        shouldPulseReelButton(this.reelCoachActive, hud.divePhase, hud.diveDepth, hud.diveMaxLineDepth)
+      );
     }
 
     const inPlay = hud.divePhase === 'descending' || hud.divePhase === 'reeling';
@@ -619,7 +633,7 @@ export class GameUI {
       this.popoverRenamingUid = null;
       this.confirmAction = null;
     }
-    if (this.confirmAction && !getAllOwnedFish(save).some((f) => f.uid === this.confirmAction?.uid)) {
+    if (this.confirmAction && this.confirmAction.action !== 'derby' && !getAllOwnedFish(save).some((f) => f.uid === this.confirmAction?.uid)) {
       this.confirmAction = null;
     }
     this.lastArgs = [save, hud, activeSheet, shopTab, selectedFish, lastResult];
@@ -864,7 +878,8 @@ export class GameUI {
     }
 
     if (hud.mode === 'dive') {
-      this.renderDiveHUD(hud, save.divesCompleted === 0);
+      this.reelCoachActive = shouldShowDiveHint(save);
+      this.renderDiveHUD(hud, this.reelCoachActive);
       return;
     }
 
@@ -1464,7 +1479,7 @@ export class GameUI {
           <div class="boss-status" id="boss-status"></div>
           <div class="boss-telegraph"><span id="boss-telegraph-fill"></span></div>
         </div>
-        ${showHint ? `<div class="dive-hint">Drag left/right · Dodge hazards · Hook fish on the way up!</div>` : ''}
+        ${showHint ? `<div class="dive-hint dive-hint-coach">Drag left/right to steer · Dodge hazards<br>Fish bite on the way up too - let the line sink before you Reel</div>` : ''}
       </div>
     `;
     this.root.appendChild(top);
@@ -1631,6 +1646,31 @@ export class GameUI {
     return bar;
   }
 
+  /**
+   * Lure picker options grouped into "Ready" and one "Unlocks at <Rank>" group per locked rank.
+   * Locked lures are disabled options (B-04: the change handler still snaps back as a safety net).
+   */
+  private buildLureOptionGroups(save: SaveState, ownedLures: LureId[]): string {
+    const { ready, locked } = groupLuresByReadiness(ownedLures, save.skillRank);
+    const opt = (id: LureId, disabled: boolean): string => {
+      const label = formatLureOptionLabel(id, save.lures[id] ?? 0, false);
+      return `<option value="${escapeHtml(id)}"${save.selectedLure === id ? ' selected' : ''}${disabled ? ' disabled' : ''}>${escapeHtml(label)}</option>`;
+    };
+    let html = '';
+    if (ready.length > 0) {
+      html += `<optgroup label="Ready">${ready.map((id) => opt(id, false)).join('')}</optgroup>`;
+    }
+    const ranks = [...new Set(locked.map((l) => l.requiredRank))].sort((a, b) => a - b);
+    for (const rank of ranks) {
+      const name = SKILL_RANKS[rank]?.name ?? 'a higher rank';
+      html += `<optgroup label="${escapeHtml(`Unlocks at ${name}`)}">${locked
+        .filter((l) => l.requiredRank === rank)
+        .map((l) => opt(l.id, true))
+        .join('')}</optgroup>`;
+    }
+    return html;
+  }
+
   private fillDiveSelect(panel: HTMLElement, save: SaveState, hud: HudSnapshot): void {
     // Match the max line DiveScene will actually pay out (gear + craft/weather/lure/tank bonuses).
     const currentLine = getEffectiveLineDepth(save);
@@ -1638,7 +1678,7 @@ export class GameUI {
     panel.appendChild(
       this.makeHeader(
         'Cast Your Line',
-        `1 🪱 Bait &amp; 1 ⚡ Stamina per cast${save.derby.active ? ` <span class="derby-badge">Derby ${save.derby.castsUsed + 1}/${DERBY_CASTS}</span>` : ''}`
+        `1 🪱 Bait &amp; 1 ⚡ Stamina per cast${save.derby.active ? ` <span class="derby-badge">Derby cast ${Math.min(DERBY_CASTS, save.derby.castsUsed + 1)}/${DERBY_CASTS}</span>` : ''}`
       )
     );
     const body = document.createElement('div');
@@ -1662,13 +1702,7 @@ export class GameUI {
         ? `<label class="lure-pick" title="Lure for the next cast"><span aria-hidden="true">🎣</span>
             <select class="lure-select" aria-label="Lure for the next cast">
               <option value="">No lure</option>
-              ${ownedLures.map((id) => {
-                const def = LURE_MAP[id];
-                const rankLocked = !!def && save.skillRank < def.requiredRank;
-                // Concise label (the picker already carries a lure icon): name + count + rank hint.
-                const label = formatLureOptionLabel(id, save.lures[id] ?? 0, rankLocked);
-                return `<option value="${escapeHtml(id)}"${save.selectedLure === id ? ' selected' : ''}>${escapeHtml(label)}</option>`;
-              }).join('')}
+              ${this.buildLureOptionGroups(save, ownedLures)}
             </select></label>`
         : ''}
     `;
@@ -1740,6 +1774,7 @@ export class GameUI {
           <div class="card-title">
             <span>${z.name}</span>
             ${unlocked && orderZones.has(z.id) ? `<span class="badge order-zone-badge">Order</span>` : ''}
+            ${unlocked && !skillLocked && save.derby.active ? `<span class="badge derby-badge">Derby cast</span>` : ''}
             ${skillLocked ? `<span class="badge lock-badge">Skill ${z.requiredSkill}</span>` : ''}
           </div>
           <div class="card-desc" style="color:rgba(240,253,255,0.86)">${z.subtitle}</div>
@@ -1803,6 +1838,7 @@ export class GameUI {
         <div class="card-title"><span>Endless Deep Dive</span>${endlessOpen ? '' : `<span class="badge lock-badge">${escapeHtml(endlessLockReason)}</span>`}</div>
         <div class="card-desc" style="color:rgba(240,253,255,0.86)">${ENDLESS_LINE_METERS}m of open water, thickening hazards, score = depth + kept loot. One cast.</div>
         <div class="zone-meta"><span>Best score ${save.endlessBest}</span></div>
+        ${save.derby.active ? `<div class="zone-warn derby-note">Endless runs don't use Derby casts</div>` : ''}
       </div>
       <div class="zone-cta"></div>
     `;
@@ -2022,6 +2058,12 @@ export class GameUI {
       empty.className = 'empty-state';
       empty.textContent = 'Empty hook this time — line up fish on the way up to hook them!';
       body.appendChild(empty);
+      if (shouldShowEmptyHaulTip(save, result)) {
+        const tip = document.createElement('div');
+        tip.className = 'coach-tip';
+        tip.textContent = COACH_EMPTY_HAUL_TIP;
+        body.appendChild(tip);
+      }
     } else {
       const grid = document.createElement('div');
       grid.className = 'fish-grid';
@@ -2156,11 +2198,49 @@ export class GameUI {
         : tier
           ? `${tier.name} · Score ${derby.score}<br>Reward: ${tier.rewardText}${derby.rewarded ? '<br>Reward claimed.' : ''}`
           : 'No medal this week - try again next week.';
+    const confirmingDerby = this.confirmAction?.action === 'derby';
+    const progress = getDerbyProgress(derby.score);
+    const showProgress = derby.active || derby.castsUsed > 0;
+    const progressHtml = showProgress
+      ? `<div class="derby-progress" role="img" aria-label="Derby score ${progress.score}, ${
+          progress.next ? `${progress.remaining} to ${progress.next.name}` : 'Gold reached'
+        }">
+          <div class="derby-bar"><div class="derby-bar-fill" style="width:${Math.round(progress.fillFraction * 100)}%"></div>${
+            progress.ticks.map((t) => `<span class="derby-tick${progress.score >= DERBY_TIERS[t.tier - 1].threshold ? ' reached' : ''}" style="left:${Math.round(t.at * 100)}%" title="${t.name}"></span>`).join('')
+          }</div>
+          <div class="derby-bar-note">${
+            progress.next ? `${progress.remaining} pts to ${progress.next.name}` : 'Gold reached!'
+          }</div>
+        </div>`
+      : '';
     const race = this.entry(body, `Pearl Derby · Best ${derby.bestScore}`, `
       ${DERBY_CASTS} casts - pearls kept + 20 per fish + 10 per junk<br>
-      ${DERBY_TIERS.map(t => `${t.name} ${t.threshold}`).join(' · ')}
-      <div class="rank-note">${status}</div>`);
-    if (!derby.active && !derby.castsUsed) this.action(race, 'Enter', () => this.actions.onEnterDerby());
+      ${DERBY_TIERS.map(t => `${t.name} ${t.threshold}`).join(' · ')}<br>
+      Endless runs don't use Derby casts.
+      ${progressHtml}
+      <div class="rank-note">${confirmingDerby ? `Enter this week's Derby? ${DERBY_CASTS} casts, one attempt per week.` : status}</div>`);
+    if (!derby.active && !derby.castsUsed) {
+      this.action(race, confirmingDerby ? 'Sure? Enter Derby' : 'Enter', () => {
+        if (!confirmingDerby) {
+          this.confirmAction = { action: 'derby', uid: '' };
+          this.refresh();
+          return;
+        }
+        this.confirmAction = null;
+        this.actions.onEnterDerby();
+      });
+      if (confirmingDerby) {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-ghost';
+        cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', () => {
+          this.confirmAction = null;
+          this.refresh();
+        });
+        race.appendChild(cancel);
+      }
+    }
     if (!derby.active && tier && !derby.rewarded) this.action(race, 'Claim', () => this.actions.onClaimDerby());
   }
 
