@@ -254,6 +254,8 @@ export interface SaveState {
   leviathansDefeated: Record<string, number>;
   crafted: string[];
   endlessBest: number;
+  /** Personal best Endless score recorded under each weekly mutator (Drop 7). */
+  endlessMutatorBests: Partial<Record<MutatorId, number>>;
 
   // --- Living Ocean (Drop 3) ---
   museumFame: number;
@@ -347,6 +349,8 @@ export interface DiveResult {
   endlessScore?: number;
   /** Set by the game when this endless score beat the previous best. */
   endlessNewRecord?: boolean;
+  /** Weekly mutator that was active for this Endless run. */
+  mutatorId?: MutatorId;
   /** Number of interactive dive pools triggered during this dive. */
   poolsTriggered?: number;
   /** Bonus Festival Tokens salvaged from Sunken Reliquary pools (kept even on snap). */
@@ -472,6 +476,8 @@ export interface DiveModifiers {
   xpMult: number;
   /** Endless Deep Dive: fixed 420m line, thickening hazards, no leviathan. */
   endless?: boolean;
+  /** Weekly Endless mutator active for this cast (only honoured when `endless` is true). */
+  mutator?: MutatorId;
   /** True when this cast spends a charged Tide Blessing from the tank. */
   blessedCast?: boolean;
 }
@@ -601,3 +607,37 @@ export interface TankWingState {
 export type FishTrait = 'curious' | 'playful' | 'shy' | 'chill';
 
 export type PhotoFrameId = 'none' | 'polaroid' | 'reef_gold' | 'deep_glass';
+
+// ---------------------------------------------------------------------------
+// Weekly Endless mutators (Drop 7)
+// ---------------------------------------------------------------------------
+
+export type MutatorId =
+  | 'swift_currents'
+  | 'double_pools'
+  | 'no_shields'
+  | 'lantern_dark'
+  | 'shoal_season'
+  | 'calm_waters';
+
+/** Numeric effect payload; every field is a neutral multiplier/flag at its default. */
+export interface MutatorEffects {
+  /** Multiplier on eel/barracuda patrol speed. */
+  hazardSpeedMult: number;
+  /** Multiplier on fish swim speed. */
+  fishSpeedMult: number;
+  /** Multiplier on the per-band hazard spawn chance. */
+  hazardChanceMult: number;
+  /** Multiplier on the per-band fish spawn chance (above 1 adds a second-fish roll). */
+  fishChanceMult: number;
+  /** Multiplier on the number of interactive pools generated. */
+  poolCountMult: number;
+  /** Multiplier on kept pearls (folded into the dive pearl multiplier). */
+  pearlMult: number;
+  /** Iron Leader shield charges are disabled. */
+  shieldsDisabled: boolean;
+  /** Visible radius around the hook in px (0 = full visibility). */
+  visibilityRadius: number;
+  /** Multiplier on the final Endless score. */
+  scoreMult: number;
+}

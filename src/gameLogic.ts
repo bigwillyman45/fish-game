@@ -43,6 +43,7 @@ import { isFishOnExpedition } from './data/expeditions';
 import { TANK_CHARGE_MAX, getTankDiveBonuses, isTideBlessingReady } from './data/ecosystem';
 import { getTankRoleSummary } from './data/fishRoles';
 import { getCraftedModifiers } from './data/crafting';
+import { MUTATOR_MAP } from './data/mutators';
 import { getMoonPhase, getMuseumDiveBonusPct, getMuseumLuckBonus, getOceanWeather, getWeekFestival } from './data/ocean';
 import { getAllOwnedFish, removeFishFromAllLocations } from './data/tanks';
 import type { AccessoryId, DyeId } from './data/customization';
@@ -52,6 +53,7 @@ import type {
   DiveResult,
   FishInstance,
   LureId,
+  MutatorId,
   PendingCastSpend,
   Rarity,
   SaveState,
@@ -498,17 +500,33 @@ export function getEndlessScore(result: DiveResult): number {
       Math.max(0, result.bonusPearls) +
       20 * result.catches.length +
       10 * (result.junkCatches?.length ?? 0);
-  return Math.round(Math.max(0, result.maxDepth) + loot);
+  const base = Math.max(0, result.maxDepth) + loot;
+  const mult = result.mutatorId ? (MUTATOR_MAP[result.mutatorId]?.effects.scoreMult ?? 1) : 1;
+  return Math.round(base * mult);
 }
 
 /** Scores an endless result, stores it on the result and updates the best. Returns whether it is a new record. */
-export function applyEndlessResult(save: SaveState, result: DiveResult): { score: number; newRecord: boolean } {
+export function applyEndlessResult(
+  save: SaveState,
+  result: DiveResult
+): { score: number; newRecord: boolean; mutatorId?: MutatorId; newMutatorRecord?: boolean } {
   const score = getEndlessScore(result);
   result.endlessScore = score;
   const newRecord = score > (save.endlessBest ?? 0);
   result.endlessNewRecord = newRecord;
   if (newRecord) save.endlessBest = score;
-  return { score, newRecord };
+  // Drop 7: personal best under the weekly mutator that was active for this run.
+  let newMutatorRecord = false;
+  const mutatorId = result.mutatorId && MUTATOR_MAP[result.mutatorId] ? result.mutatorId : undefined;
+  if (mutatorId) {
+    save.endlessMutatorBests ??= {};
+    if (score > (save.endlessMutatorBests[mutatorId] ?? 0)) {
+      save.endlessMutatorBests[mutatorId] = score;
+      newMutatorRecord = true;
+    }
+  }
+  // Mutator fields are only present for mutator runs, so plain runs keep the original shape.
+  return mutatorId ? { score, newRecord, mutatorId, newMutatorRecord } : { score, newRecord };
 }
 
 /** Record a landed leviathan: counts, trophy, pearls. XP is granted by the caller. Returns the def or null. */

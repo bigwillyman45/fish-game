@@ -1,3 +1,4 @@
+import { MUTATORS, MUTATOR_MAP, describeMutatorRotation, getWeekMutator } from '../data/mutators';
 import {
   ABILITIES,
   HUNGRY_THRESHOLD,
@@ -708,7 +709,7 @@ export class GameUI {
       ],
       skill: [save.anglerSkill, save.skillRank, hud.titleName],
       gear: [save.lures, save.selectedLure, save.ownedBobbers, save.equippedBobber],
-      d1: [save.trophies, save.crafted, save.endlessBest, save.leviathansDefeated],
+      d1: [save.trophies, save.crafted, save.endlessBest, save.endlessMutatorBests, save.leviathansDefeated, getWeekMutator().id],
       guide: activeSheet === 'guide' ? [save.achievements, save.equippedTitle, save.namedRares, save.junkCaught] : undefined,
       sh: activeSheet,
       tab: shopTab,
@@ -1971,6 +1972,7 @@ export class GameUI {
     // Endless Deep Dive (stays with the unlocked group when it is open)
     const endlessLockReason = getEndlessLockReason(save);
     const endlessOpen = endlessLockReason === null;
+    const weekMutator = getWeekMutator();
     const endlessCard = document.createElement('div');
     endlessCard.className = `zone-card endless-card${endlessOpen ? '' : ' zone-locked'}`;
     endlessCard.innerHTML = `
@@ -1978,6 +1980,10 @@ export class GameUI {
         <div class="card-title"><span>Endless Deep Dive</span>${endlessOpen ? '' : `<span class="badge lock-badge">${escapeHtml(endlessLockReason)}</span>`}</div>
         <div class="card-desc" style="color:rgba(240,253,255,0.86)">${ENDLESS_LINE_METERS}m of open water, thickening hazards, score = depth + kept loot. One cast.</div>
         <div class="zone-meta"><span>Best score ${save.endlessBest}</span></div>
+        <div class="mutator-note" style="margin-top:4px;font-size:12px;line-height:1.3;color:rgba(240,253,255,0.9)">
+          <strong>${weekMutator.icon} ${escapeHtml(weekMutator.name)}</strong> · ${escapeHtml(weekMutator.description)}<br>
+          <span style="opacity:0.75">Your best ${save.endlessMutatorBests?.[weekMutator.id] ?? 0} · ${escapeHtml(describeMutatorRotation())}</span>
+        </div>
         ${save.derby.active ? `<div class="zone-warn derby-note">Endless runs don't use Derby casts</div>` : ''}
       </div>
       <div class="zone-cta"></div>
@@ -2049,6 +2055,8 @@ export class GameUI {
     if (result.endless) {
       lines.push(
         `<div class="endless-score">Endless score <strong>${result.endlessScore ?? 0}</strong> · Best ${save.endlessBest}${
+          result.mutatorId && MUTATOR_MAP[result.mutatorId] ? ` · ${escapeHtml(MUTATOR_MAP[result.mutatorId].name)}` : ''
+        }${
           result.endlessNewRecord ? ' · New record!' : ''
         }</div>`
       );
@@ -2452,7 +2460,8 @@ export class GameUI {
       body,
       `Trophies · ${owned.length}/${LEVIATHANS.length} held`,
       LEVIATHANS.map((l) => `${escapeHtml(l.trophyName)} ×${save.trophies[l.trophyId] ?? 0}`).join('<br>') +
-        `<div class="rank-note">Endless Deep Dive best: ${save.endlessBest}</div>`
+        `<div class="rank-note">Endless Deep Dive best: ${save.endlessBest}</div>` +
+        `<div class="rank-note">${MUTATORS.map((m) => `${m.icon} ${escapeHtml(m.name)} ${save.endlessMutatorBests?.[m.id] ?? '-'}`).join(' · ')}</div>`
     );
   }
 

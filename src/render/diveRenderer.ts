@@ -34,6 +34,8 @@ import type {
   DivePhase,
   DiveResult,
   FishSpecies,
+  MutatorEffects,
+  MutatorId,
   Rarity,
   SaveState,
   ZoneId
@@ -56,6 +58,7 @@ import {
   type BossStep,
   type LeviathanDef
 } from '../data/leviathans';
+import { MUTATOR_MAP } from '../data/mutators';
 import { drawFish } from './fishRenderer';
 
 const PX_PER_METER = 32;
@@ -309,6 +312,12 @@ export class DiveScene {
 
   // Leviathan encounter + endless mode
   private endless = false;
+  /** Active weekly mutator effects (Endless only; null for normal casts). */
+  private mutatorFx: MutatorEffects | null = null;
+  private mutatorId: MutatorId | undefined;
+  private fishSpeedMult = 1;
+  /** Lantern Dark: lit radius around the hook in px (0 = full visibility). */
+  private visionRadiusPx = 0;
   private columnPx = 48 * PX_PER_METER;
   private boss: BossState | null = null;
   private bossDef: LeviathanDef | null = null;
@@ -368,6 +377,14 @@ export class DiveScene {
     this.pools = [];
     this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
     this.endless = modifiers.endless === true;
+    const mutator = this.endless && modifiers.mutator ? MUTATOR_MAP[modifiers.mutator] : undefined;
+    this.mutatorFx = mutator?.effects ?? null;
+    this.mutatorId = mutator?.id;
+    this.fishSpeedMult = this.mutatorFx?.fishSpeedMult ?? 1;
+    this.visionRadiusPx = this.mutatorFx?.visibilityRadius ?? 0;
+    if (this.mutatorFx && this.mutatorFx.pearlMult !== 1) {
+      this.modifiers = { ...modifiers, pearlMult: modifiers.pearlMult * this.mutatorFx.pearlMult };
+    }
     this.maxLineDepth = this.endless
       ? ENDLESS_LINE_METERS
       : Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters);
@@ -388,7 +405,7 @@ export class DiveScene {
     this.poolsTriggered = 0;
     this.steadyCooldown = 0;
     this.steadyActiveSec = 0;
-    this.shieldMax = getIronLeaderCharges(save.level) + modifiers.shieldBonus;
+    this.shieldMax = this.mutatorFx?.shieldsDisabled ? 0 : getIronLeaderCharges(save.level) + modifiers.shieldBonus;
     this.shieldCharges = this.shieldMax;
     this.shieldBlocksUsed = 0;
     this.invulnTimer = 0;
@@ -668,28 +685,10 @@ export class DiveScene {
 
       // Scarce, meaningful fish spawns (usually 0–1 per band, never a crowded soup!)
       const fishChance = 0.72;
-      if (Math.random() < fishChance && y <= maxGeneratePx) {
-        const sp = this.pickSpeciesForDepth(bandFrac);
-        if (sp) {
-          const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
-          const sizeFactor = this.rollSizeFactor();
-          const x = 48 + Math.random() * Math.max(80, this.width - 96);
-          const isNew = !this.discoveredSet.has(sp.id);
-          this.fish.push({
-            id: this.nextId++,
-            species: sp,
-            sizeFactor,
-            x,
-            y: y + (Math.random() - 0.5) * 48,
-            vx: facing * (46 + Math.random() * 38) * sp.speed,
-            facing,
-            phase: Math.random() * Math.PI * 2,
-            isNew,
-            shimmerPhase: Math.random() * Math.PI * 2,
-            bounceCooldown: 0
-          });
-        }
-      }
+      if (Math.random() < fishChance && y <= maxGeneratePx) this.spawnBandFish(y, bandFrac);
+      // Shoal Season: an extra roll per band (only consumed when the mutator is active).
+      const extraFish = this.mutatorFx ? fishChance * (this.mutatorFx.fishChanceMult - 1) : 0;
+      if (extraFish > 0 && Math.random() < extraFish && y <= maxGeneratePx) this.spawnBandFish(y, bandFrac);
 
       // Scattered pearls along the column
       if (Math.random() < 0.42 && y <= maxGeneratePx) {
@@ -708,7 +707,10 @@ export class DiveScene {
 
       // Fair, high-contrast line-snapping hazards!
       const endlessRamp = this.endless ? 1 + ramp * 0.5 : 1;
-      const hazChance = Math.min(0.9, zone.hazardDensity * (0.65 + bandFrac * 0.45) * endlessRamp);
+      const hazChance = Math.min(
+        0.9,
+        zone.hazardDensity * (0.65 + bandFrac * 0.45) * endlessRamp * (this.mutatorFx?.hazardChanceMult ?? 1)
+      );
       if (y > HAZARD_GRACE_METERS * PX_PER_METER && Math.random() < hazChance && y <= maxGeneratePx) {
         const hx = 62 + Math.random() * Math.max(80, this.width - 124);
         this.spawnHazard(hx, y + (Math.random() - 0.5) * 44);
@@ -740,7 +742,7 @@ export class DiveScene {
           sizeFactor: Math.round((0.96 + (2 - i) * 0.08) * 100) / 100,
           x: 64 + Math.random() * Math.max(80, this.width - 128),
           y: ty,
-          vx: facing * (34 + Math.random() * 24) * sp.speed,
+          vx: facing * (34 + Math.random() * 24) * sp.speed * this.fishSpeedMult,
           facing,
           phase: Math.random() * Math.PI * 2,
           isNew: !this.discoveredSet.has(sp.id),
@@ -749,6 +751,28 @@ export class DiveScene {
         });
       }
     }
+  }
+
+  private spawnBandFish(y: number, bandFrac: number): void {
+    const sp = this.pickSpeciesForDepth(bandFrac);
+    if (!sp) return;
+    const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+    const sizeFactor = this.rollSizeFactor();
+    const x = 48 + Math.random() * Math.max(80, this.width - 96);
+    const isNew = !this.discoveredSet.has(sp.id);
+    this.fish.push({
+      id: this.nextId++,
+      species: sp,
+      sizeFactor,
+      x,
+      y: y + (Math.random() - 0.5) * 48,
+      vx: facing * (46 + Math.random() * 38) * sp.speed * this.fishSpeedMult,
+      facing,
+      phase: Math.random() * Math.PI * 2,
+      isNew,
+      shimmerPhase: Math.random() * Math.PI * 2,
+      bounceCooldown: 0
+    });
   }
 
   private spawnHazard(x: number, rawY: number, fromPool = false): void {
@@ -786,7 +810,7 @@ export class DiveScene {
         kind = 'urchin';
       }
     }
-    const speedMult = getHazardPatrolSpeedMult(y / PX_PER_METER);
+    const speedMult = getHazardPatrolSpeedMult(y / PX_PER_METER) * (this.mutatorFx?.hazardSpeedMult ?? 1);
     const facing: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
     this.hazards.push({
       id: this.nextId++,
@@ -830,7 +854,7 @@ export class DiveScene {
       sizeFactor: this.rollSizeFactor(),
       x: Math.min(this.width - 48, Math.max(48, x)),
       y: Math.min(this.maxLinePx - 12, Math.max(4.5 * PX_PER_METER, y)),
-      vx: facing * (46 + Math.random() * 38) * sp.speed,
+      vx: facing * (46 + Math.random() * 38) * sp.speed * this.fishSpeedMult,
       facing,
       phase: Math.random() * Math.PI * 2,
       isNew: !this.discoveredSet.has(sp.id),
@@ -841,7 +865,9 @@ export class DiveScene {
 
   /** 1-2 interactive pools per dive, placed at reachable depths without overlapping. */
   private generatePools(): void {
-    const count = (Math.random() < 0.5 ? 1 : 2) + Math.max(0, Math.floor(this.modifiers.poolBonus ?? 0));
+    const count =
+      ((Math.random() < 0.5 ? 1 : 2) + Math.max(0, Math.floor(this.modifiers.poolBonus ?? 0))) *
+      Math.max(1, Math.round(this.mutatorFx?.poolCountMult ?? 1));
     const radius = 36;
     const minY = this.maxLinePx * 0.15;
     const maxY = this.maxLinePx * 0.95;
@@ -1223,6 +1249,7 @@ export class DiveScene {
           junkCatches: [...this.junkCatches],
           snappedWithMythic: this.attached.some((a) => a.species.rarity === 'mythic'),
           endless: this.endless || undefined,
+          mutatorId: this.mutatorId,
           poolsTriggered: this.poolsTriggered,
           bonusTokens: this.bonusTokens || undefined,
           weatherId: this.weatherId,
@@ -1372,6 +1399,7 @@ export class DiveScene {
           snappedWithMythic: false,
           bossId: getLandedBossId(this.boss, this.bossDef?.id ?? null, false),
           endless: this.endless || undefined,
+          mutatorId: this.mutatorId,
           poolsTriggered: this.poolsTriggered,
           bonusTokens: this.bonusTokens || undefined,
           weatherId: this.weatherId,
@@ -1496,7 +1524,7 @@ export class DiveScene {
       f.bounceCooldown = Math.max(0, f.bounceCooldown - dt);
 
       // Evasive rare/mythic fish subtly dart away horizontally when hook approaches!
-      const baseSpeed = 62 * f.species.speed;
+      const baseSpeed = 62 * f.species.speed * this.fishSpeedMult;
       if (canFlee && f.species.fleeStrength > 0.2) {
         const d = Math.hypot(f.x - this.hookX, f.y - this.hookY);
         if (d < 115) {
@@ -2116,6 +2144,18 @@ export class DiveScene {
         ctx.fillText(pt.text, pt.x, py);
       }
       ctx.restore();
+    }
+
+    // Lantern Dark mutator: only the water around the hook is lit (soft edge, never fully black).
+    if (this.visionRadiusPx > 0) {
+      const hx = this.hookX;
+      const hy = this.hookY - this.cameraY;
+      const r = this.visionRadiusPx;
+      const lg = ctx.createRadialGradient(hx, hy, r * 0.55, hx, hy, r * 1.35);
+      lg.addColorStop(0, 'rgba(2, 6, 20, 0)');
+      lg.addColorStop(1, 'rgba(2, 6, 20, 0.84)');
+      ctx.fillStyle = lg;
+      ctx.fillRect(0, 0, w, h);
     }
 
     // Leviathan telegraph / status banner

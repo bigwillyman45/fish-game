@@ -34,6 +34,7 @@ import { DYE_MAP } from './data/customization';
 import type { AccessoryId, DyeId } from './data/customization';
 import { CRAFT_MAP } from './data/crafting';
 import { LEVIATHAN_MAP } from './data/leviathans';
+import { MUTATOR_MAP, getWeekMutator } from './data/mutators';
 import { getEquippedTitleName, isTitleUnlocked } from './data/achievements';
 import {
   ORDER_REROLL_COST,
@@ -926,6 +927,8 @@ export class TideglassGame {
     // Persist what this cast spends BEFORE deducting it, so a reload/crash mid-dive can refund it.
     beginPendingCast(this.save, zoneId, castDate.getTime());
     const mods: DiveModifiers = { ...buildDiveModifiers(this.save, castDate), endless };
+    // Drop 7: Endless runs carry this week's mutator (same weekly boundary as the Derby and festivals).
+    if (endless) mods.mutator = getWeekMutator(castDate).id;
     // Spend the charged Tide Blessing only after validation has passed.
     const blessed = consumeTideBlessing(this.save);
     if (blessed) {
@@ -1080,6 +1083,9 @@ export class TideglassGame {
     if (result.endless) {
       const endless = applyEndlessResult(this.save, result);
       if (endless.newRecord) messages.push(`New Endless record: ${endless.score}!`);
+      else if (endless.newMutatorRecord && endless.mutatorId) {
+        messages.push(`New ${MUTATOR_MAP[endless.mutatorId].name} best: ${endless.score}!`);
+      }
     }
 
     if (updateDailyProgress(this.save, result)) messages.push('Dock Daily complete! Claim it in the Angler tab.');
