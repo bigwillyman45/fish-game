@@ -810,14 +810,19 @@ function addGroup(
   prefix: string
 ): CastBreakdownGroup {
   const kept = lines.filter((l) => l.value !== 0);
-  const parts = kept.map((l, i) => (l.value < 0 ? `- ${-l.value} ${l.label}` : `${i === 0 ? '' : '+ '}${l.value} ${l.label}`));
+  // Bonus groups (luck, pools) read as signed bonuses: "Luck +1 = +1 Biolum Fog".
+  const signed = unit === '';
+  const parts = kept.map((l, i) =>
+    l.value < 0 ? `- ${-l.value} ${l.label}` : `${i === 0 ? (signed ? '+' : '') : '+ '}${l.value} ${l.label}`
+  );
+  const totalText = signed && total > 0 ? `+${total}` : `${total}`;
   return {
     id,
     title,
     mode: 'add',
     total,
     lines: kept,
-    summary: `${prefix} ${total}${unit}${kept.length > 0 ? ` = ${parts.join(' ')}` : ''}`
+    summary: `${prefix} ${totalText}${unit}${kept.length > 0 ? ` = ${parts.join(' ')}` : ''}`
   };
 }
 
@@ -905,8 +910,8 @@ export function getNextCastBreakdown(save: SaveState, date: Date = new Date()): 
     addGroup('line', 'Line depth', getEffectiveLineDepth(save, date), lineLines, 'm', 'Line'),
     multGroup(mods.pearlMult, pearlLines)
   ];
-  if (mods.luckLevels !== 0) groups.push(addGroup('luck', 'Luck', mods.luckLevels, luckLines, '', 'Luck +'));
-  if (mods.poolBonus !== 0) groups.push(addGroup('pools', 'Pearl pools', mods.poolBonus, poolLines, '', 'Pools +'));
+  if (mods.luckLevels !== 0) groups.push(addGroup('luck', 'Luck', mods.luckLevels, luckLines, '', 'Luck'));
+  if (mods.poolBonus !== 0) groups.push(addGroup('pools', 'Pearl pools', mods.poolBonus, poolLines, '', 'Pools'));
   return groups;
 }
 

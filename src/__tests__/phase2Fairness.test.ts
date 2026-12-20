@@ -565,3 +565,16 @@ describe('Shop supplies grant exactly one stock type', () => {
     }
   });
 });
+
+describe('Next cast breakdown copy', () => {
+  it('bonus groups read as signed bonuses and line depth stays unsigned', () => {
+    const save = freshSave();
+    const groups = getNextCastBreakdown(save, new Date('2026-12-20T12:00:00Z'));
+    const line = groups.find((g) => g.id === 'line')!;
+    expect(line.summary).toMatch(/^Line \d+m = \d+ /);
+    for (const g of groups.filter((x) => x.id === 'luck' || x.id === 'pools')) {
+      expect(g.summary).toMatch(/^(Luck|Pools) [+-]\d+ = [+-]/);
+      expect(g.summary).not.toContain('+ +');
+    }
+  });
+});
