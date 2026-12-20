@@ -1319,11 +1319,12 @@ div.swatch-face { cursor: default; }
 
 .photo-frame-row {
   display: flex;
-  flex-wrap: wrap;
+  /* One row: percent max-width resolved against the shrink-wrapped bar and wrapped "Glass" onto a second line. */
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 20px);
+  max-width: calc(100vw - 20px);
   padding: 5px 8px;
   border-radius: 999px;
   background: var(--glass-bg-strong);
