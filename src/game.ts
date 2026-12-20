@@ -150,7 +150,7 @@ import {
   loadAndPersistIfNew,
   persistSave
 } from './storage';
-import { ToastQueue } from './ui/uiState';
+import { ToastQueue, formatCompanionTapMessage } from './ui/uiState';
 import type {
   ActiveSheet,
   BobberId,
@@ -292,7 +292,7 @@ export class TideglassGame {
       },
       onCompanionTapped: (id) => {
         const c = COMPANION_MAP[id];
-        if (c) this.queueToast(`${c.icon} ${c.name}: ${c.bonusLabel}`);
+        if (c) this.queueToast(formatCompanionTapMessage(c));
       },
       onFishPetted: (fishUid) => this.handleFishPetted(fishUid),
       onPearlCombo: (_comboCount, bonusPearls) => {

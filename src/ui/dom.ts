@@ -92,6 +92,13 @@ import {
   feedButtonLabel,
   getOwnedLureIds,
   getSheetPearlKey,
+  formatEmptyHaulLine,
+  formatRosterSubtitle,
+  getBreezeChipState,
+  getEmptyWingGuidance,
+  getNextGoalChip,
+  getShopAffordHint,
+  getTideChipState,
   summarizeSynergies,
   getXpBarPercent,
   resolveShopSection,
@@ -102,6 +109,7 @@ import type {
   GearSubTab,
   GuideTab,
   RosterTab,
+  ShopHintSection,
   SpeciesView,
   TankSubTab
 } from './uiState';
@@ -299,6 +307,8 @@ export class GameUI {
   private forageLabelEl: HTMLElement | null = null;
   private forageBtnEl: HTMLButtonElement | null = null;
   private breezeTimerEl: HTMLElement | null = null;
+  private tideChipTextEl: HTMLElement | null = null;
+  private breezeChipTextEl: HTMLElement | null = null;
   private diveAbilityBarEl: HTMLElement | null = null;
 
   // Live dive DOM refs (updated smoothly at 60fps without rebuilding DOM)
@@ -529,6 +539,15 @@ export class GameUI {
         : `Forage ${Math.ceil(hud.forageCooldownSec)}s`;
     }
     if (this.breezeTimerEl) this.breezeTimerEl.textContent = formatClock(hud.oceanBreezeSec);
+    // HUD chips: existence is keyed (booleans); the % and the countdown are patched here.
+    if (this.tideChipTextEl) {
+      const text = getTideChipState(hud).text;
+      if (this.tideChipTextEl.textContent !== text) this.tideChipTextEl.textContent = text;
+    }
+    if (this.breezeChipTextEl) {
+      const text = getBreezeChipState(hud.oceanBreezeSec).text;
+      if (this.breezeChipTextEl.textContent !== text) this.breezeChipTextEl.textContent = text;
+    }
     // Ecosystem card values drift every tick; patch them in place (bucketed keys decide rebuilds).
     const eco = (key: string): HTMLElement | null => this.root.querySelector<HTMLElement>(`[data-eco="${key}"]`);
     const harmonyEl = eco('harmony');
@@ -567,6 +586,8 @@ export class GameUI {
 
   private clearLiveRefs(): void {
     this.breezeTimerEl = null;
+    this.tideChipTextEl = null;
+    this.breezeChipTextEl = null;
     this.diveAbilityBarEl = null;
     this.collectPillEl = null;
     this.hungerRefs.clear();
@@ -742,6 +763,7 @@ export class GameUI {
       hfc: hud.hungryFishCount,
       waterNeedsClean: water < WATER_CLEAN_SUGGEST_THRESHOLD,
       tideBlessingReady: hud.tideBlessingReady,
+      tideChip: getTideChipState(hud).show,
       goalClaimable: hud.goalClaimable,
       activeRoleCount: hud.activeRoleCount,
       balancedReef: hud.balancedReef,
@@ -883,7 +905,7 @@ export class GameUI {
       return;
     }
 
-    this.renderAquariumHUD(hud, save, notif);
+    this.renderAquariumHUD(hud, save, notif, !activeSheet);
 
     // Quick actions only appear on the bare tank so they never overlap a sheet or the fish card.
     if (!activeSheet && !selectedFish) {
@@ -913,14 +935,23 @@ export class GameUI {
       const feedBtn = document.createElement('button');
       feedBtn.type = 'button';
       const noFood = hud.food <= 0;
-      feedBtn.className = `fab-pill${noFood ? ' dimmed' : ''}`;
-      feedBtn.setAttribute('aria-label', feedButtonLabel(hud.hungryFishCount, hud.food));
+      const noFish = save.tankFish.length === 0;
+      feedBtn.className = `fab-pill${noFood || noFish ? ' dimmed' : ''}`;
+      feedBtn.setAttribute('aria-label', noFish
+        ? 'Feed fish. No fish in this wing yet. Opens My Fish'
+        : feedButtonLabel(hud.hungryFishCount, hud.food));
       feedBtn.innerHTML = `
         <span aria-hidden="true">🥣</span>
         <span>Feed (${hud.food})</span>
         ${hud.hungryFishCount > 0 ? `<span class="hungry-dot-badge" aria-hidden="true" title="${hud.hungryFishCount} hungry">${hud.hungryFishCount}</span>` : ''}
       `;
-      feedBtn.addEventListener('click', () => this.actions.onFeed());
+      feedBtn.addEventListener('click', () => {
+        // Empty wing: onFeed explains with a toast and keeps the food; we also offer the way out.
+        this.actions.onFeed();
+        if (noFish && getEmptyWingGuidance(save).hasFishElsewhere) {
+          this.goTo('roster', () => { this.rosterTab = 'fish'; });
+        }
+      });
       fabWrap.appendChild(feedBtn);
 
       if (hud.bait <= 0 || hud.food <= 0) {
@@ -1256,7 +1287,7 @@ export class GameUI {
     this.refresh();
   }
 
-  private renderAquariumHUD(hud: HudSnapshot, save: SaveState, notif: ReturnType<typeof getNotificationSummary>): void {
+  private renderAquariumHUD(hud: HudSnapshot, save: SaveState, notif: ReturnType<typeof getNotificationSummary>, showChips = false): void {
     const tierMeta = GEAR_TIER_META[hud.rodTier];
     const xpPct = getXpBarPercent(hud.level, hud.xp, hud.xpForNext, MAX_PLAYER_LEVEL);
     const showRegen = hud.stamina < hud.maxStamina && hud.staminaRegenSec > 0;
@@ -1328,6 +1359,7 @@ export class GameUI {
           ? `<button type="button" class="wing-menu-btn${popover === 'wings' ? ' open' : ''}" id="btn-wing-menu" aria-expanded="${popover === 'wings'}" aria-haspopup="menu" aria-label="Switch tank wing, current ${escapeHtml(wingShort)}">${escapeHtml(wingShort)} ▾</button>`
           : ''}
       </div>
+      <div class="hud-chip-row" id="hud-chip-row" hidden></div>
       ${popover === 'ocean' ? this.oceanPopoverHtml(hud) : ''}
       ${popover === 'tools' ? this.toolsPopoverHtml(hud, save) : ''}
       ${popover === 'wings' ? this.wingPopoverHtml(save) : ''}
@@ -1337,6 +1369,9 @@ export class GameUI {
     this.pearlCountEl = top.querySelector('#hud-pearls');
     this.xpFillEl = top.querySelector('.level-xp-fill');
     this.staminaRegenEl = top.querySelector('#stamina-regen');
+
+    if (showChips) this.buildHudChips(top.querySelector<HTMLElement>('#hud-chip-row'), hud, save);
+    else top.querySelector('#hud-chip-row')?.remove();
 
     top.querySelector('#btn-angler')?.addEventListener('click', () => {
       this.goToShop('angler', () => {
@@ -1390,6 +1425,59 @@ export class GameUI {
         this.refresh();
       });
     });
+  }
+
+  /**
+   * Compact chip row under the top HUD (bare tank only): equipped title, Tide Blessing charge,
+   * Ocean Breeze countdown and the onboarding next-goal chip. Which chips exist is keyed;
+   * the Tide % and breeze countdown are patched in place by updateLiveAquariumTimers.
+   */
+  private buildHudChips(row: HTMLElement | null, hud: HudSnapshot, save: SaveState): void {
+    if (!row) return;
+    const mk = (cls: string, html: string, onClick: () => void, label: string): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `hud-chip ${cls}`;
+      btn.setAttribute('aria-label', label);
+      btn.innerHTML = html;
+      btn.addEventListener('click', onClick);
+      row.appendChild(btn);
+      return btn;
+    };
+    if (hud.titleName) {
+      const t = escapeHtml(hud.titleName);
+      mk('hud-chip-title', `<span aria-hidden="true">🏅</span><span class="hud-chip-text">${t}</span>`,
+        () => this.goTo('guide', () => { this.guideTab = 'awards'; }), `Title: ${hud.titleName}`);
+    }
+    const tide = getTideChipState(hud);
+    if (tide.show) {
+      const btn = mk(`hud-chip-tide${tide.ready ? ' ready' : ''}`,
+        `<span aria-hidden="true">✨</span><span class="hud-chip-text" data-hud-tide>${escapeHtml(tide.text)}</span>`,
+        () => this.goTo('roster', () => { this.rosterTab = 'fish'; }),
+        tide.ready ? 'Blessed cast ready. Open tank ecosystem' : 'Tide Blessing charge. Open tank ecosystem');
+      this.tideChipTextEl = btn.querySelector('[data-hud-tide]');
+    }
+    const breeze = getBreezeChipState(hud.oceanBreezeSec);
+    if (breeze.show) {
+      const btn = mk('hud-chip-breeze',
+        `<span aria-hidden="true">🌊</span><span class="hud-chip-text" data-hud-breeze>${escapeHtml(breeze.text)}</span>`,
+        () => this.goTo('roster', () => { this.rosterTab = 'fish'; }), 'Ocean Breeze active. Open tank ecosystem');
+      this.breezeChipTextEl = btn.querySelector('[data-hud-breeze]');
+    }
+    const goal = getNextGoalChip(save);
+    if (goal) {
+      mk(`hud-chip-goal${goal.claimable ? ' ready' : ''}`,
+        `<span class="hud-chip-text">${escapeHtml(goal.label)}</span>`,
+        () => {
+          if (goal.claimable) {
+            this.actions.onClaimReefGoal();
+          } else {
+            this.goToShop('angler', () => { this.dockSubTab = 'tasks'; });
+          }
+        }, goal.claimable ? `Goal ready: ${goal.title}. Claim reward` : `Next goal: ${goal.title}. Open Dock tasks`);
+    }
+    if (row.childElementCount === 0) row.remove();
+    else row.hidden = false;
   }
 
   private oceanPopoverHtml(hud: HudSnapshot): string {
@@ -2056,9 +2144,10 @@ export class GameUI {
     if (result.catches.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-state';
-      empty.textContent = 'Empty hook this time — line up fish on the way up to hook them!';
+      const showTip = shouldShowEmptyHaulTip(save, result);
+      empty.textContent = formatEmptyHaulLine(showTip);
       body.appendChild(empty);
-      if (shouldShowEmptyHaulTip(save, result)) {
+      if (showTip) {
         const tip = document.createElement('div');
         tip.className = 'coach-tip';
         tip.textContent = COACH_EMPTY_HAUL_TIP;
@@ -2894,6 +2983,17 @@ export class GameUI {
     const body = document.createElement('div');
     body.className = 'sheet-body';
 
+    const hintSection: ShopHintSection | null =
+      topTab === 'supplies' ? 'supplies' : topTab === 'upgrades' ? 'gear' : topTab === 'decor' ? 'tank' : null;
+    const affordHint = hintSection ? getShopAffordHint(save, hintSection) : null;
+    if (affordHint) {
+      const hint = document.createElement('div');
+      hint.className = 'shop-afford-hint';
+      hint.dataset.shopHint = '';
+      hint.textContent = affordHint;
+      body.appendChild(hint);
+    }
+
     if (topTab === 'supplies') {
       this.fillSupplies(body, save, hud);
     } else if (topTab === 'upgrades') {
@@ -3411,13 +3511,11 @@ export class GameUI {
   ): void {
     const cap = getTankCapacity(save.upgrades.capacity);
     const allOwned = getAllOwnedFish(save);
-    const totalSwimming = allOwned.length - save.storedFish.length;
     const activeWingName = TANK_MAP[save.activeTankId]?.name ?? 'Main Lagoon';
-    const activeWingShort = TANK_MAP[save.activeTankId]?.shortName ?? 'Lagoon';
     panel.appendChild(
       this.makeHeader(
         'My Fish',
-        `${totalSwimming} swimming (${save.tankFish.length}/${cap} in ${escapeHtml(activeWingShort)}) · ${save.storedFish.length} in cove storage`
+        escapeHtml(formatRosterSubtitle(save, cap))
       )
     );
     panel.appendChild(
@@ -3518,6 +3616,7 @@ export class GameUI {
 
       const card = document.createElement('div');
       card.className = 'card roster-card';
+      card.dataset.fishUid = f.uid;
       card.innerHTML = `
         <img src="${fishThumb(f, sp)}" alt="${escapeHtml(sp.name)}" />
         <div class="card-col">
@@ -3625,9 +3724,49 @@ export class GameUI {
 
     this.section(body, `Swimming in ${activeWingName}`);
     if (save.tankFish.length === 0) {
+      const guide = getEmptyWingGuidance(save);
       const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.textContent = 'No fish in this wing yet.';
+      empty.className = 'empty-state empty-wing';
+      empty.innerHTML = `<div>No fish in this wing yet.</div>${
+        guide.hasFishElsewhere ? '' : '<div class="empty-wing-sub">Cast a line to catch your first fish.</div>'
+      }`;
+      if (guide.hasFishElsewhere) {
+        const actionsRow = document.createElement('div');
+        actionsRow.className = 'empty-wing-actions';
+        const scrollTo = (sel: string): void => {
+          const el = body.querySelector<HTMLElement>(sel);
+          if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        };
+        if (guide.movable) {
+          const movable = guide.movable;
+          const bring = document.createElement('button');
+          bring.type = 'button';
+          bring.className = 'btn btn-primary';
+          bring.dataset.bringFish = '';
+          bring.textContent = 'Bring a fish here';
+          bring.addEventListener('click', () => {
+            this.confirmAction = null;
+            if (movable.kind === 'wing') {
+              this.expandedFishUid = movable.uid;
+              this.refresh();
+              scrollTo(`[data-fish-uid="${movable.uid}"]`);
+            } else {
+              scrollTo(`[data-fish-uid="${movable.uid}"]`);
+            }
+          });
+          actionsRow.appendChild(bring);
+        }
+        if (guide.storedCount > 0) {
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.className = 'btn btn-ghost';
+          open.dataset.openStorage = '';
+          open.textContent = 'Open Cove Storage';
+          open.addEventListener('click', () => scrollTo('[data-roster-section="stored"]'));
+          actionsRow.appendChild(open);
+        }
+        empty.appendChild(actionsRow);
+      }
       body.appendChild(empty);
     } else {
       for (const f of save.tankFish) appendFishCard(f, { kind: 'active' });
@@ -3642,6 +3781,7 @@ export class GameUI {
 
     if (save.storedFish.length > 0) {
       this.section(body, 'Cove Storage');
+      (body.lastElementChild as HTMLElement | null)?.setAttribute('data-roster-section', 'stored');
       for (const f of save.storedFish) appendFishCard(f, { kind: 'stored' });
     }
 
