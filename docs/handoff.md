@@ -63,13 +63,14 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 
 ## Testing notes
 
-- `npm test` runs 25 Vitest files / 551 tests at the current revision. `npm run build` also runs `tsc --noEmit`.
+- `npm test` runs 32 Vitest files / 663 tests at the current revision. `npm run build` also runs `tsc --noEmit`. If a stray `.claude/worktrees` folder exists, use `npx vitest run --dir src` so copies are not collected.
 - Tests cover progression, economy, fishing, catalog, feeding/bonding, customization, storage migration, achievements, hatchery, ocean/weather/festivals, drops 4-6, dive smoke, adviser regression cases, ecosystem synergies, fish roles, tank role behaviours, UI clutter, dive juice, and the 2026-12-20 playtest regression files (`cozyLoopPolish`, `workerBFixes`, `batch1Fixes`, `batch2Fixes`).
 - For a production smoke check, run `npm run preview` and open <http://127.0.0.1:4173/>. A fresh save should show the Tank HUD with 10 pearls and 4 food, the Fish dock tab should open "Cast Your Line", and casting Shallow Reef should enter the dive with 0 console errors.
 - The dev server does not register the service worker; test install/offline behavior with `npm run preview` or another static host.
 
 ## Possible next steps
 
-- Drop 7 (Starlight Abyss, selective genetics, Museum gallery, weekly Endless mutators, ambient soundscape/music jukebox) is planned in [docs/roadmap.md](roadmap.md).
-- Smaller ideas: onboarding goal chain, extra accessibility polish, shareable photo cards, and further balance passes; the prioritized list from the 2026-12-20 playtest is in [docs/playtest-2026-12-20.md](playtest-2026-12-20.md).
-- Open playtest follow-ups: decide O-5 (Endless vs Pearl Derby casts, Endless updraft depth branch) and fix O-8 (haul sheet DOM rebuild under live pearl ticks can eat a very fast tap). No known failing tests or blockers.
+- Drop 7 slice shipped: procedural ocean ambience + Music Shell jukebox (`src/soundscape.ts`, `src/audio.ts`) and weekly Endless mutators with per-mutator personal bests (`src/data/mutators.ts`). Still planned from Drop 7: Starlight Abyss zone, selective genetics/hybrids, Museum gallery ([docs/roadmap.md](roadmap.md)).
+- Resolved: O-5 (Endless never uses Derby casts; Endless updraft is speed-only) and O-8 (open sheets key a coarse pearl-affordability tier, not raw pearls).
+- Open ideas from the latest playtest: B-4 cursed-pool hazards clamp to the 13 m grace depth on short lines (design call); the Next cast chip shows the uncapped gear line; Derby card still says "N pts to Gold" after finishing; a mutator-only record shows only as a toast.
+- New contracts: hazards never spawn above `HAZARD_GRACE_METERS` (12 m) and at most one eel/barracuda per 9 m window; mutator effects apply to Endless only via `DiveModifiers.mutator`; `ambienceOn`, `musicShellTrack`, `endlessMutatorBests` are optional save fields sanitized in `migrateSave`; `oceanBreezeUntil` is clamped to now + 5 min on load; sheets must not be keyed on raw pearls (`getSheetPearlKey`).
