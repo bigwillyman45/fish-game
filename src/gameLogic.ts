@@ -3,6 +3,8 @@ import { MAX_BAIT_STOCK, MAX_FOOD_STOCK, SPECIES, SPECIES_MAP, getMaxLineDepth, 
 import {
   DAILY_QUEST_MAP,
   DERBY_CASTS,
+  DERBY_TIERS,
+  type DerbyTierDef,
   JUNK_MAP,
   LURE_MAP,
   RARE_MAP,
@@ -245,10 +247,14 @@ export interface DerbyDiveOutcome {
   tier: number;
 }
 
-/** Score a finished dive while the derby is active; finalises on the last cast. */
+/**
+ * Score a finished dive while the derby is active; finalises on the last cast.
+ * Endless Deep Dive runs never use a Derby cast or add Derby score (owner decision O-5).
+ */
 export function applyDerbyDive(save: SaveState, result: DiveResult): DerbyDiveOutcome | null {
   const d = save.derby;
   if (!d.active) return null;
+  if (result.endless) return null;
   const scored = getDerbyDiveScore(result);
   d.score += scored;
   d.castsUsed += 1;
@@ -261,6 +267,56 @@ export function applyDerbyDive(save: SaveState, result: DiveResult): DerbyDiveOu
     if (d.rewardTier === 0) d.rewarded = true; // nothing to claim
   }
   return { scored, finished, tier: d.rewardTier };
+}
+
+export interface DerbyProgress {
+  score: number;
+  /** Highest tier already reached (null before Bronze). */
+  reached: DerbyTierDef | null;
+  /** Next tier to chase (null once Gold is reached). */
+  next: DerbyTierDef | null;
+  /** Points still needed for `next` (0 when maxed). */
+  remaining: number;
+  /** 0..1 fill of a single bar whose full width is the Gold threshold. */
+  fillFraction: number;
+  /** Tier thresholds as 0..1 positions along that same bar (for tick marks). */
+  ticks: { tier: number; name: string; at: number }[];
+}
+
+/** Progress of a Derby score toward the Bronze / Silver / Gold thresholds. */
+export function getDerbyProgress(score: number): DerbyProgress {
+  const s = Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0;
+  const top = DERBY_TIERS[DERBY_TIERS.length - 1].threshold;
+  const reachedTier = getDerbyTier(s);
+  const reached = getDerbyTierDef(reachedTier);
+  const next = DERBY_TIERS.find((t) => t.threshold > s) ?? null;
+  return {
+    score: s,
+    reached,
+    next,
+    remaining: next ? next.threshold - s : 0,
+    fillFraction: Math.min(1, s / top),
+    ticks: DERBY_TIERS.map((t) => ({ tier: t.tier, name: t.name, at: t.threshold / top }))
+  };
+}
+
+export interface LureShelfGroups {
+  /** Owned lures the player's rank can use now. */
+  ready: LureId[];
+  /** Owned lures that need a higher skill rank (disabled in the picker). */
+  locked: { id: LureId; requiredRank: number }[];
+}
+
+/** Split owned lure ids into usable ("Ready") and rank-locked groups, keeping input order. */
+export function groupLuresByReadiness(ownedIds: readonly LureId[], skillRank: number): LureShelfGroups {
+  const ready: LureId[] = [];
+  const locked: { id: LureId; requiredRank: number }[] = [];
+  for (const id of ownedIds) {
+    const def = LURE_MAP[id];
+    if (def && skillRank < def.requiredRank) locked.push({ id, requiredRank: def.requiredRank });
+    else ready.push(id);
+  }
+  return { ready, locked };
 }
 
 export function canClaimDerby(save: SaveState): boolean {
