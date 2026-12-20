@@ -2169,7 +2169,7 @@ export class GameUI {
 
     panel.appendChild(
       this.makeHeader(
-        result.catches.length > 0 ? 'Catch Landed!' : 'Back at the Boat',
+        isEmptyHaul(result) ? 'Back at the Boat' : 'Catch Landed!',
         `${zone.name} · ${result.reachedBottom ? 'Hit max line depth!' : 'Reeled back safely'}${result.shieldBlocksUsed > 0 ? ` · 🛡️ blocked ${result.shieldBlocksUsed}` : ''}`,
         false
       )
