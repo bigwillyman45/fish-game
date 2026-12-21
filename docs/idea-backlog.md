@@ -17,11 +17,11 @@ These ideas from the brainstorm turned out to exist in some form already:
 - PWA install + offline play — PWA offline build shipped
 - Companions — shipped
 
-## Proposed release assignments
+## Local implementation assignments
 
-See the [roadmap](roadmap.md#proposed-release-order-after-drop-7) for scope and release checks. Original idea numbers are retained for reference.
+See the [roadmap](roadmap.md#drops-8-to-14) for scope and release checks. Original idea numbers are retained for reference.
 
-| Idea | Proposed drop | Scope |
+| Idea | Drop | Scope |
 | --- | --- | --- |
 | 1. Continuous tides | 9 | Tide windows, side pools and species weights |
 | 2. Tank ecology | 10 | Plant growth, debris and fish groups |

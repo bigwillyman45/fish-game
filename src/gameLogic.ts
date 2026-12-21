@@ -233,8 +233,13 @@ export function refreshDerby(save: SaveState, weekKey: string = getWeekKey()): b
   return true;
 }
 
+export function hasActiveCup(save: SaveState): boolean {
+  const cup = save.competitions?.cup;
+  return !!cup?.bracket && cup.weekKey === getWeekKey();
+}
+
 export function canEnterDerby(save: SaveState): boolean {
-  return !save.derby.active && save.derby.castsUsed === 0;
+  return !hasActiveCup(save) && !save.derby.active && save.derby.castsUsed === 0;
 }
 
 export function enterDerbyState(save: SaveState): boolean {

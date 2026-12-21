@@ -42,6 +42,10 @@ The Vitest suite covers progression, economy, fishing, storage migrations, aquar
 
 - **Bottom dock:** switch between Tank, Fish (choose a reef zone and cast), the Field Guide, and the Shop. The top HUD shows pearls, supplies, weather, the weekly festival, and Angler rank.
 - **Aquarium:** tap a fish to open its card and feed, rename, customize, sell, or donate it. Feeding always advances bond XP, even when the fish is already full; meaningful meals below 60 hunger also grant player XP and a chance at a bonus pearl. Use the Feed and Forage buttons by the tank, the Arrange button to move decor, and the camera button for Photo Mode.
+- **Casting.** Choose a zone, then tap for a quick cast or hold for up to one second, drag sideways and release. On a keyboard use Left and Right to aim and hold Space for power. After launch Space returns to Tug. Open Inbox for automatic casting and optional feedback.
+- **Tide.** Check the dock forecast before a cast. Each stage lasts 90 minutes. Look for high-water side pools and low-water caches. A dive keeps its starting tide.
+- **Harbour.** Plant a cutting in each tank wing under Garden. Sweep debris every 30 minutes. Visit Journal for three stories and their blossom colours. At 525 skill, Legacy offers repeatable crest challenges without resetting your fish.
+- **Games.** Enter a Reef Race with an owned fish. Use Up and Down to change lanes, Space for Burst and P to pause. The Harbour Cup uses normal fishing casts over three rounds. Endless casts stay separate.
 - **Diving:** drag left or right with a mouse or finger to steer the hook and dodge hazards. Hooking a fish while sinking starts the reel-up; you can hook more fish on the way up until the hook is full. Press Reel to return early.
 - **Abilities:** Tug (also `Space`) and Steady (also `Q` or `E`) unlock as you level. Tug also parries leviathan lunges during boss fights.
 - **Saving:** progress saves automatically in this browser's `localStorage` under `tideglass_save_v3`. Clearing site data resets the game.

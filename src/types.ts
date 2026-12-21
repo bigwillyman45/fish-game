@@ -201,6 +201,8 @@ export interface DiscoveryEntry {
 }
 
 export interface SaveState {
+  harbour?: import('./data/harbour').HarbourState;
+  competitions?: import('./competitions').CompetitionState;
   version: number;
   pearls: number;
   totalPearlsEarned: number;

@@ -123,7 +123,7 @@ const WELL_FED_HUNGER = 50;
 // Bond XP required for a Sentinel to count as bonded (Companion tier).
 const BONDED_XP = 72;
 
-function isWellFed(f: FishInstance): boolean {
+export function isWellFed(f: FishInstance): boolean {
   const hunger = typeof f.hunger === 'number' && Number.isFinite(f.hunger) ? f.hunger : 0;
   return hunger >= WELL_FED_HUNGER;
 }

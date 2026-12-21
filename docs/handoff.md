@@ -78,3 +78,10 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 - The Derby card shows final standings after completion. Endless hauls explain scoring and show mutator records.
 - Next cast shows capacity with bonuses. Each zone card shows starting reach against its floor using the same calculation as the dive. Endless has a fixed line.
 - New contracts: hazards never spawn above `HAZARD_GRACE_METERS` (12 m) and at most one eel/barracuda per 9 m window; mutator effects apply to Endless only via `DiveModifiers.mutator`; `ambienceOn`, `musicShellTrack`, `endlessMutatorBests` are optional save fields sanitized in `migrateSave`; `oceanBreezeUntil` is clamped to now + 5 min on load; sheets must not be keyed on raw pearls (`getSheetPearlKey`).
+
+## Drops 8 to 14 integration
+
+- The game opts into manual aiming when starting a dive. Legacy simulations default to automatic entry. Use the casting suite for gesture coverage. Tide effects freeze at launch. The Inbox and tide clock use separate local keys `tideglass_drop8_v1` and `tideglass_tides_v1`.
+- The Harbour opens from the tank. Garden timestamps, story pages and crest counters live in the optional `harbour` save field. Plant growth caps at four hours and sweep bonuses at one hour. Each wing owns its bed while water clarity is shared.
+- Race and Cup records use the optional `competitions` field. The game submits completed normal casts to the Cup once. Keep the save migration round-trip and the integration test in `src/__tests__/harbour.test.ts` green.
+- Check on a narrow touch device before release. Exercise touch cancellation, the dock buttons over fish popovers, keyboard focus, race pause and return, an interrupted Cup round, and disabled notification permissions.

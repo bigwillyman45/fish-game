@@ -173,6 +173,53 @@ import type {
   ZoneId
 } from './types';
 import { GameUI } from './ui/dom';
+import './ui/casting.css';
+import { openHarbour } from './harbour';
+import { finishCupCast } from './competitions';
+import {
+  addInboxEntry,
+  clearReadInbox,
+  countUnreadInbox,
+  createDefaultCastingStore,
+  formatInboxAge,
+  getNotificationPermission,
+  isHapticsSupported,
+  isNotificationsSupported,
+  loadCastingStore,
+  markInboxRead,
+  requestNotificationPermission,
+  resetCastingStore,
+  saveCastingStore,
+  sendDeviceNotification,
+  type CastingStore,
+  type DeviceNotificationPermission,
+  type InboxKind
+} from './casting';
+import {
+  TIDE_STAGES,
+  TIDE_STAGE_META,
+  TIDE_ZONE_ORDER,
+  formatTideDuration,
+  freezeTideAtLaunch,
+  getNextFavourableWindow,
+  getTideDiveEffects,
+  getTideState,
+  loadTideStore,
+  observeTideClock,
+  resetTideStore,
+  saveTideStore,
+  type TideStage,
+  type TideStore
+} from './tides';
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
 
 export class TideglassGame {
   private canvas: HTMLCanvasElement;
@@ -214,6 +261,16 @@ export class TideglassGame {
   /** Guards against re-entrant casts while the transition wipe is in flight. */
   private castingInProgress = false;
 
+  // Drop 8/9 optional local data (kept outside the parent-owned save schema).
+  private castStore: CastingStore;
+  private tideStore: TideStore;
+  private lastTideStage: TideStage | null = null;
+  private auxRoot: HTMLElement | null = null;
+  private auxToolbar: HTMLElement | null = null;
+  private auxModalRoot: HTMLElement | null = null;
+  private auxModal: 'inbox' | 'tides' | null = null;
+  private modalTideStage: TideStage | null = null;
+
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, wipeEl: HTMLElement | null) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d');
@@ -223,6 +280,9 @@ export class TideglassGame {
 
     const loaded = loadAndPersistIfNew();
     this.save = loaded.state;
+    this.castStore = loadCastingStore();
+    this.tideStore = loadTideStore();
+    this.lastTideStage = getTideState().stage;
     audio.setMuted(this.save.muted);
     audio.setAmbienceEnabled(this.save.ambienceOn !== false);
 
@@ -528,6 +588,7 @@ export class TideglassGame {
       onClaimReefGoal: () => this.claimActiveReefGoal()
     });
 
+    this.mountAuxUI();
     this.refreshTimedStates();
     this.checkAchievements(true);
     this.handleResize();
@@ -572,9 +633,19 @@ export class TideglassGame {
 
   private bindEvents(): void {
     window.addEventListener('resize', () => this.handleResize());
-    window.addEventListener('beforeunload', () => persistSave(this.save));
+    window.addEventListener('beforeunload', () => {
+      persistSave(this.save);
+      this.persistOptionalStores();
+    });
+    window.addEventListener('blur', () => {
+      if (this.mode === 'dive') this.dive.cancelInput();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) persistSave(this.save);
+      if (document.hidden) {
+        persistSave(this.save);
+        this.persistOptionalStores();
+        if (this.mode === 'dive') this.dive.cancelInput();
+      }
     });
 
     const getPos = (e: PointerEvent) => {
@@ -615,7 +686,7 @@ export class TideglassGame {
         this.aquarium.handlePointerDown(x, y, e.pointerId);
       } else {
         capturePointer(e.pointerId);
-        this.dive.handlePointerDown(x);
+        this.dive.handlePointerDown(x, e.pointerId);
       }
     });
 
@@ -625,7 +696,7 @@ export class TideglassGame {
       if (this.mode === 'aquarium') {
         this.aquarium.handlePointerMove(x, y, e.pointerId);
       } else {
-        this.dive.handlePointerMove(x);
+        this.dive.handlePointerMove(x, e.pointerId);
       }
     });
 
@@ -635,7 +706,7 @@ export class TideglassGame {
       if (this.mode === 'aquarium') {
         this.aquarium.handlePointerUp(x, y, this.save, e.pointerId);
       } else {
-        this.dive.handlePointerUp();
+        this.dive.handlePointerUp(e.pointerId);
       }
       releasePointer(e.pointerId);
     });
@@ -644,7 +715,8 @@ export class TideglassGame {
       if (this.mode === 'aquarium') {
         this.aquarium.handlePointerCancel(e.pointerId);
       } else {
-        this.dive.handlePointerUp();
+        // Pointer loss cancels aim/charge cleanly; it never launches or rewards the cast.
+        this.dive.handlePointerCancel(e.pointerId);
       }
     };
     this.canvas.addEventListener('pointercancel', (e) => {
@@ -656,11 +728,16 @@ export class TideglassGame {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.auxModal) {
+        e.preventDefault();
+        this.closeAuxModal();
+        return;
+      }
       if (this.mode === 'dive') {
-        if (e.key === ' ') {
-          // Space is Tug/parry: stop it from also "clicking" a focused HUD button or scrolling.
+        if (e.key === ' ' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          // Space is Tug/parry and hold-to-charge: stop it from clicking a focused HUD button or scrolling.
           e.preventDefault();
-          if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+          if (e.key === ' ' && document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
         }
         this.dive.handleKeyDown(e.key);
         return;
@@ -963,10 +1040,21 @@ export class TideglassGame {
     this.ui.exitPhotoMode();
     this.selectedFish = null;
     this.aquarium.clearSelection();
+    this.closeAuxModal();
+    // Drop 9: freeze the tide at cast launch; Endless stays independent of tide rules.
+    const frozenTide = freezeTideAtLaunch(castDate.getTime());
+    this.dirtySave = true;
     this.transitionWithWipe(() => {
       this.mode = 'dive';
       this.dive.resize(this.width, this.height);
-      this.dive.start(zoneId, this.save, mods, { forceBoss, weatherId: castWeatherId });
+      this.dive.start(zoneId, this.save, mods, {
+        forceBoss,
+        weatherId: castWeatherId,
+        tide: endless ? null : frozenTide.stage,
+        manualCast: true,
+        autoCast: this.castStore.prefs.autoCast,
+        haptics: this.castStore.prefs.haptics && isHapticsSupported()
+      });
       this.castingInProgress = false;
       this.syncUI();
     });
@@ -1041,6 +1129,22 @@ export class TideglassGame {
       const candidates = new Set(result.catches.map(c => c.speciesId)
         .filter(id => !isWhopper(this.save.discoveries, id)));
       recordLandedCatches(this.save, result, now);
+      // Drop 8 inbox: notable rare catches, grouped by species.
+      for (const caught of result.catches) {
+        const sp = SPECIES_MAP[caught.speciesId];
+        if (!sp) continue;
+        if (sp.rarity === 'rare' || sp.rarity === 'mythic' || sp.namedRare || sp.festival) {
+          const label = sp.namedRare
+            ? 'Named rare'
+            : sp.festival
+              ? 'Festival catch'
+              : sp.rarity === 'mythic'
+                ? 'Mythic catch'
+                : 'Rare catch';
+          const zoneName = ZONE_MAP[result.zoneId]?.name ?? result.zoneId;
+          this.addInboxItem('rare', `rare:${sp.id}`, `${sp.name} landed!`, `${label} from ${zoneName}.`);
+        }
+      }
       for (const id of candidates) {
         if (isWhopper(this.save.discoveries, id)) {
           messages.push(`Whopper! ${SPECIES_MAP[id].name} reached ${this.save.discoveries[id].bestSize.toFixed(2)}× · +2% pearls for this species.`);
@@ -1088,12 +1192,16 @@ export class TideglassGame {
       }
     }
 
-    if (updateDailyProgress(this.save, result)) messages.push('Dock Daily complete! Claim it in the Angler tab.');
+    if (updateDailyProgress(this.save, result)) {
+      messages.push('Dock Daily complete! Claim it in the Angler tab.');
+      this.addInboxItem('quest', 'quest:daily', 'Dock Daily complete!', 'Claim your reward in the Angler tab.');
+    }
 
     this.save.stats.poolsTriggered += result.poolsTriggered ?? 0;
     const completedOrders = updateOrdersFromDive(this.save, result);
     for (const o of completedOrders) {
       messages.push(`Harbor Order ready: ${o.title}!`);
+      this.addInboxItem('quest', `quest:order:${o.id}`, `Harbor Order ready: ${o.title}`, 'Claim it in the Angler tab.');
     }
 
     const derby = applyDerbyDive(this.save, result);
@@ -1104,6 +1212,14 @@ export class TideglassGame {
           tierDef
             ? `Pearl Derby over! ${tierDef.name} tier (score ${this.save.derby.score}). Claim your reward!`
             : `Pearl Derby over. Score ${this.save.derby.score}. Aim higher next week!`
+        );
+        this.addInboxItem(
+          'quest',
+          'quest:derby',
+          'Pearl Derby complete!',
+          tierDef
+            ? `${tierDef.name} tier with ${this.save.derby.score} points. Claim your reward in the Angler tab.`
+            : `Final score ${this.save.derby.score}. A new Derby begins next week.`
         );
       } else {
         messages.push(`Derby cast ${this.save.derby.castsUsed}/${DERBY_CASTS}  +${derby.scored}`);
@@ -1124,6 +1240,12 @@ export class TideglassGame {
     if (poolsTriggered > 0) {
       restoreWaterQuality(this.save, poolsTriggered * 8);
       this.grantTankCharge(poolsTriggered * 10);
+    }
+
+    // Drop 13 integration: every normal (non-Endless) finished cast feeds the active Harbour Cup
+    // bracket exactly once, including snapped lines (they still spend a Cup cast).
+    if (!result.endless && !derby) {
+      finishCupCast(this.save, result);
     }
 
     // Note: result.comboBonusPearls is already folded into result.bonusPearls by DiveScene.
@@ -1438,6 +1560,12 @@ export class TideglassGame {
 
   private resetProgress(): void {
     this.save = clearSave();
+    this.castStore = createDefaultCastingStore();
+    resetCastingStore();
+    this.tideStore = { version: 1, lastSeenAt: Date.now() };
+    resetTideStore();
+    this.lastTideStage = getTideState().stage;
+    this.closeAuxModal();
     this.toastQueue.reset();
     this.castingInProgress = false;
     this.fishPetCooldowns.clear();
@@ -1479,6 +1607,15 @@ export class TideglassGame {
   }
 
   private refreshTimedStates(): void {
+    const nowMs = Date.now();
+    // Drop 9: derive tide from the absolute clock; rollback only resets the observed ceiling.
+    const tideObs = observeTideClock(this.tideStore, nowMs);
+    if (this.lastTideStage !== tideObs.state.stage || tideObs.rolledBack) {
+      this.lastTideStage = tideObs.state.stage;
+      saveTideStore(this.tideStore);
+    }
+    // Drop 8 inbox: a ready egg posts one grouped notification per egg (survives reload).
+    this.checkEggInbox(nowMs);
     const today = getDateKey();
     if (this.save.visitor?.dateKey !== today) {
       this.save.visitor = createVisitorState(today);
@@ -1828,6 +1965,484 @@ export class TideglassGame {
   }
 
   // -------------------------------------------------------------------------
+  // Drop 8/9 auxiliary dock UI: Harbour button, inbox, tide chart/Field Guide card
+  // -------------------------------------------------------------------------
+
+  private persistOptionalStores(): void {
+    saveCastingStore(this.castStore);
+    saveTideStore(this.tideStore);
+  }
+
+  private addInboxItem(kind: InboxKind, groupKey: string, title: string, body: string): void {
+    const now = Date.now();
+    const res = addInboxEntry(this.castStore, { kind, groupKey, title, body }, now);
+    saveCastingStore(this.castStore);
+    if (this.castStore.prefs.notifications) {
+      const suffix = res.entry.count > 1 ? ` ×${res.entry.count}` : '';
+      sendDeviceNotification(`${title}${suffix}`, body, this.castStore.prefs, undefined, groupKey);
+    }
+    if (this.auxModal === 'inbox') {
+      // The inbox is already open and visible: show it without leaving a phantom unread badge.
+      res.entry.read = true;
+      saveCastingStore(this.castStore);
+      this.renderAuxModal();
+    }
+  }
+
+  private checkEggInbox(now: number): void {
+    const egg = this.save.breeding;
+    if (!egg || now < egg.readyAt) return;
+    const key = `${egg.startedAt}:${egg.readyAt}:${egg.babySpeciesId}`;
+    if (this.castStore.notifiedEggKey === key) return;
+    this.castStore.notifiedEggKey = key;
+    this.addInboxItem('egg', 'egg_ready', 'Egg ready to hatch!', 'An egg in the Hatchery is ready to hatch.');
+  }
+
+  private mountAuxUI(): void {
+    const frame = this.canvas.parentElement;
+    if (!frame || document.getElementById('aux-layer')) return;
+    const root = document.createElement('div');
+    root.id = 'aux-layer';
+    root.className = 'aux-layer';
+    root.innerHTML = `
+      <div class="aux-toolbar" id="aux-toolbar" role="group" aria-label="Dock shortcuts" hidden>
+        <button type="button" class="aux-btn" id="aux-btn-inbox" aria-haspopup="dialog" aria-controls="aux-modal-root" aria-label="Inbox">
+          <span aria-hidden="true">✉️</span><span class="aux-btn-label">Inbox</span>
+          <span class="aux-badge" id="aux-inbox-badge" hidden>0</span>
+        </button>
+        <button type="button" class="aux-btn" id="aux-btn-tides" aria-haspopup="dialog" aria-controls="aux-modal-root">
+          <span aria-hidden="true">🌊</span><span class="aux-btn-label">Tide</span>
+          <span class="aux-stage-tag" id="aux-tide-tag">Low</span>
+        </button>
+        <button type="button" class="aux-btn" id="aux-btn-harbour" aria-haspopup="dialog">
+          <span aria-hidden="true">⚓</span><span class="aux-btn-label">Harbour</span>
+        </button>
+      </div>
+      <div id="aux-modal-root"></div>
+    `;
+    frame.appendChild(root);
+    this.auxRoot = root;
+    this.auxToolbar = root.querySelector<HTMLElement>('#aux-toolbar');
+    this.auxModalRoot = root.querySelector<HTMLElement>('#aux-modal-root');
+    root.querySelector<HTMLButtonElement>('#aux-btn-inbox')?.addEventListener('click', () => this.openAuxModal('inbox'));
+    root.querySelector<HTMLButtonElement>('#aux-btn-tides')?.addEventListener('click', () => this.openAuxModal('tides'));
+    root.querySelector<HTMLButtonElement>('#aux-btn-harbour')?.addEventListener('click', () => this.openHarbourFromDock());
+  }
+
+  private openHarbourFromDock(): void {
+    audio.unlock();
+    audio.playTap();
+    this.closeAuxModal();
+    openHarbour(this.save, () => {
+      this.dirtySave = true;
+      this.syncUI();
+    });
+  }
+
+  private syncAuxUI(): void {
+    if (!this.auxRoot) return;
+    const showToolbar =
+      this.mode === 'aquarium' &&
+      !this.activeSheet &&
+      !this.photoMode &&
+      !this.arrangeMode &&
+      !this.selectedFish &&
+      !this.auxModal;
+    if (this.auxToolbar) this.auxToolbar.hidden = !showToolbar;
+
+    const unread = countUnreadInbox(this.castStore);
+    const badge = this.auxRoot.querySelector<HTMLElement>('#aux-inbox-badge');
+    if (badge) {
+      badge.hidden = unread <= 0;
+      badge.textContent = unread > 99 ? '99+' : String(unread);
+    }
+    const inboxBtn = this.auxRoot.querySelector<HTMLButtonElement>('#aux-btn-inbox');
+    if (inboxBtn) {
+      inboxBtn.setAttribute('aria-label', unread > 0 ? `Inbox, ${unread} unread` : 'Inbox');
+    }
+    const state = getTideState();
+    const tag = this.auxRoot.querySelector<HTMLElement>('#aux-tide-tag');
+    if (tag) {
+      tag.textContent = TIDE_STAGE_META[state.stage].short;
+      tag.dataset.stage = state.stage;
+    }
+    const tideBtn = this.auxRoot.querySelector<HTMLButtonElement>('#aux-btn-tides');
+    if (tideBtn) {
+      tideBtn.setAttribute(
+        'aria-label',
+        `Tide: ${TIDE_STAGE_META[state.stage].name}. ${TIDE_STAGE_META[state.nextStage].name} in ${formatTideDuration(state.msToNextStage)}. Open tide chart`
+      );
+    }
+    this.updateAuxModalLive();
+    this.updateFieldGuideTide();
+  }
+
+  private tideWindowLabel(zoneId: ZoneId, now: number): string {
+    const win = getNextFavourableWindow(zoneId, now);
+    return win.active
+      ? `Favourable now · ends in ${formatTideDuration(win.msUntilEnd)}`
+      : `Next favourable: ${TIDE_STAGE_META[win.stage].name} in ${formatTideDuration(win.msUntilStart)}`;
+  }
+
+  private updateAuxModalLive(): void {
+    if (this.auxModal !== 'tides' || !this.auxModalRoot) return;
+    const now = Date.now();
+    const state = getTideState(now);
+    if (this.modalTideStage !== state.stage) {
+      this.modalTideStage = state.stage;
+      this.renderAuxModal();
+      return;
+    }
+    const nextEl = this.auxModalRoot.querySelector<HTMLElement>('[data-tide-tick="next"]');
+    if (nextEl) nextEl.textContent = `${TIDE_STAGE_META[state.nextStage].name} in ${formatTideDuration(state.msToNextStage)}`;
+    this.auxModalRoot.querySelectorAll<HTMLElement>('[data-tide-zone-window]').forEach((el) => {
+      const id = el.dataset.tideZoneWindow as ZoneId | undefined;
+      if (!id) return;
+      el.textContent = this.tideWindowLabel(id, now);
+    });
+  }
+
+  private updateFieldGuideTide(): void {
+    if (this.mode !== 'aquarium' || this.activeSheet !== 'guide') return;
+    const frame = this.canvas.parentElement;
+    if (!frame) return;
+    const sheetBody = frame.querySelector<HTMLElement>('.sheet-body');
+    if (!sheetBody) return;
+    const now = Date.now();
+    const state = getTideState(now);
+    let block: HTMLElement | null = null;
+    for (const child of Array.from(sheetBody.children)) {
+      if (child instanceof HTMLElement && child.classList.contains('tide-guide-card')) {
+        block = child;
+        break;
+      }
+    }
+    if (block && block.dataset.stage !== state.stage) {
+      block.remove();
+      block = null;
+    }
+    if (!block) {
+      block = document.createElement('section');
+      block.className = 'tide-guide-card';
+      block.setAttribute('aria-label', 'Tide forecast');
+      block.dataset.stage = state.stage;
+      block.innerHTML = this.buildGuideTideHtml(now);
+      sheetBody.insertBefore(block, sheetBody.firstChild);
+    }
+    const nextEl = block.querySelector<HTMLElement>('[data-tide-tick="next"]');
+    if (nextEl) nextEl.textContent = `${TIDE_STAGE_META[state.nextStage].name} in ${formatTideDuration(state.msToNextStage)}`;
+    block.querySelectorAll<HTMLElement>('[data-tide-zone-window]').forEach((el) => {
+      const id = el.dataset.tideZoneWindow as ZoneId | undefined;
+      if (!id) return;
+      el.textContent = this.tideWindowLabel(id, now);
+    });
+  }
+
+  private buildGuideTideHtml(now: number): string {
+    const state = getTideState(now);
+    const meta = TIDE_STAGE_META[state.stage];
+    const rows = TIDE_ZONE_ORDER.map((id) => {
+      const zone = ZONE_MAP[id];
+      const fav = getTideDiveEffects(id, state.stage).favourable;
+      return `<div class="tide-guide-row${fav ? ' fav' : ''}">
+        <span class="tide-guide-zone">${escapeHtml(zone.name)}</span>
+        <span class="tide-guide-window" data-tide-zone-window="${id}">${escapeHtml(this.tideWindowLabel(id, now))}</span>
+      </div>`;
+    }).join('');
+    return `
+      <div class="tide-guide-head">
+        <span class="tide-guide-icon" aria-hidden="true">${meta.icon}</span>
+        <strong>Tide · ${escapeHtml(meta.name)}</strong>
+        <span class="tide-guide-next" data-tide-tick="next">${escapeHtml(`${TIDE_STAGE_META[state.nextStage].name} in ${formatTideDuration(state.msToNextStage)}`)}</span>
+      </div>
+      <div class="tide-guide-blurb">${escapeHtml(meta.blurb)}</div>
+      <div class="tide-guide-zones">${rows}</div>
+      <div class="tide-guide-note">Favourable currents boost selected shoals. High water opens side pools; low water exposes caches. Every species stays catchable outside its bonus window.</div>
+    `;
+  }
+
+  private openAuxModal(kind: 'inbox' | 'tides'): void {
+    audio.unlock();
+    audio.playTap();
+    if (kind === 'inbox' && markInboxRead(this.castStore)) saveCastingStore(this.castStore);
+    this.auxModal = kind;
+    this.modalTideStage = kind === 'tides' ? getTideState().stage : null;
+    this.renderAuxModal();
+    this.syncAuxUI();
+    this.auxModalRoot?.querySelector<HTMLElement>('.aux-close')?.focus();
+  }
+
+  private closeAuxModal(): void {
+    if (!this.auxModal && !this.auxModalRoot?.firstChild) return;
+    this.auxModal = null;
+    this.modalTideStage = null;
+    if (this.auxModalRoot) this.auxModalRoot.innerHTML = '';
+    this.syncAuxUI();
+  }
+
+  private focusModalControl(selector: string): void {
+    const el = this.auxModalRoot?.querySelector<HTMLElement>(selector);
+    if (el && !(el as HTMLButtonElement).disabled) el.focus();
+  }
+
+  private renderAuxModal(): void {
+    const root = this.auxModalRoot;
+    if (!root) return;
+    if (!this.auxModal) {
+      root.innerHTML = '';
+      return;
+    }
+    const now = Date.now();
+    const isInbox = this.auxModal === 'inbox';
+    const title = isInbox ? 'Inbox' : 'Tide at the Dock';
+    const subtitle = isInbox
+      ? 'Rare catches, completed quests and ready eggs'
+      : 'Six-hour cycle · each stage lasts 90 minutes';
+    const body = isInbox ? this.buildInboxHtml(now) : this.buildTidesHtml(now);
+    root.innerHTML = `
+      <div class="aux-scrim" data-aux-dismiss></div>
+      <section class="aux-sheet" role="dialog" aria-modal="true" aria-labelledby="aux-modal-title" tabindex="-1">
+        <div class="aux-sheet-handle" aria-hidden="true"></div>
+        <header class="aux-header">
+          <div>
+            <h2 id="aux-modal-title">${title}</h2>
+            <p>${subtitle}</p>
+          </div>
+          <button type="button" class="aux-close" data-aux-dismiss aria-label="Close ${title}">Done</button>
+        </header>
+        <div class="aux-body">${body}</div>
+      </section>
+    `;
+    root.querySelectorAll<HTMLElement>('[data-aux-dismiss]').forEach((el) => {
+      el.addEventListener('click', () => this.closeAuxModal());
+    });
+    if (isInbox) this.bindInboxModalEvents(); else this.bindTidesModalEvents();
+  }
+
+  private buildInboxHtml(now: number): string {
+    const entries = this.castStore.inbox;
+    const prefs = this.castStore.prefs;
+    const hapticsSupported = isHapticsSupported();
+    const hapticsOn = prefs.haptics && hapticsSupported;
+    const notifSupported = isNotificationsSupported();
+    const permission = getNotificationPermission();
+    const notifDenied = notifSupported && permission === 'denied';
+    const notifOn = prefs.notifications && notifSupported && permission === 'granted';
+    const notifDisabled = !notifSupported || notifDenied;
+    const notifStatus = !notifSupported
+      ? 'Not supported on this device'
+      : notifDenied
+        ? 'Blocked in browser settings'
+        : notifOn
+          ? 'On · allowed'
+          : permission === 'default'
+            ? 'Off · turn on to allow'
+            : 'Off';
+    const icons: Record<InboxKind, string> = { rare: '✦', quest: '✓', egg: '🥚' };
+    const kindNames: Record<InboxKind, string> = { rare: 'Rare catch', quest: 'Quest', egg: 'Hatchery' };
+    const list = entries.length === 0
+      ? `<p class="aux-empty">No messages yet. Landed rare catches, completed quests and ready eggs will collect here.</p>`
+      : `<ul class="aux-inbox-list" aria-label="Messages">${entries.map((e) => {
+          const count = e.count > 1
+            ? `<span class="aux-count" aria-label="Repeated ${e.count} times">×${e.count}</span>`
+            : '';
+          return `<li class="aux-entry aux-entry-${e.kind}">
+            <span class="aux-entry-icon" aria-hidden="true">${icons[e.kind]}</span>
+            <div class="aux-entry-main">
+              <div class="aux-entry-title"><strong>${escapeHtml(e.title)}</strong>${count}</div>
+              <div class="aux-entry-body">${escapeHtml(e.body)}</div>
+              <div class="aux-entry-meta">${kindNames[e.kind]} · ${escapeHtml(formatInboxAge(e.lastAt, now))}</div>
+            </div>
+          </li>`;
+        }).join('')}</ul>`;
+    return `
+      ${list}
+      ${entries.length > 0 ? `<button type="button" class="btn btn-ghost aux-clear" data-inbox-clear>Clear read</button>` : ''}
+      <section class="aux-settings" aria-label="Casting and alerts">
+        <h3>Casting &amp; alerts</h3>
+        <div class="aux-setting">
+          <div><strong>Automatic cast</strong><span>Charges and launches a centred cast for you.</span></div>
+          <button type="button" class="aux-toggle${prefs.autoCast ? ' on' : ''}" role="switch" aria-checked="${prefs.autoCast}" data-toggle-autocast>${prefs.autoCast ? 'On' : 'Off'}</button>
+        </div>
+        <div class="aux-setting">
+          <div><strong>Haptics</strong><span>${hapticsSupported ? 'A short buzz at full charge and on a landed catch. Visual cues always appear too.' : 'Vibration is unavailable on this device.'}</span></div>
+          <button type="button" class="aux-toggle${hapticsOn ? ' on' : ''}" role="switch" aria-checked="${hapticsOn}" data-toggle-haptics${hapticsSupported ? '' : ' disabled'}>${hapticsOn ? 'On' : 'Off'}</button>
+        </div>
+        <div class="aux-setting">
+          <div><strong>Device notifications</strong><span>${notifStatus}. Off by default; only used for new inbox messages.</span></div>
+          <button type="button" class="aux-toggle${notifOn ? ' on' : ''}" role="switch" aria-checked="${notifOn}" data-toggle-notifications${notifDisabled ? ' disabled' : ''}>${notifOn ? 'On' : 'Off'}</button>
+        </div>
+      </section>
+      <section class="aux-cast-help" aria-label="Cast controls">
+        <h3>Cast controls</h3>
+        <p><strong>Touch:</strong> tap for a quick centred cast, hold to fill the power meter, drag sideways to aim, then release. A short swipe picks a lane.</p>
+        <p><strong>Keyboard:</strong> ← / → move the landing marker; hold Space to charge and release to cast. During a dive Space is Tug.</p>
+      </section>
+    `;
+  }
+
+  private bindInboxModalEvents(): void {
+    const root = this.auxModalRoot;
+    if (!root) return;
+    root.querySelector<HTMLButtonElement>('[data-inbox-clear]')?.addEventListener('click', () => {
+      clearReadInbox(this.castStore);
+      saveCastingStore(this.castStore);
+      this.renderAuxModal();
+      this.focusModalControl('.aux-close');
+      this.syncAuxUI();
+    });
+    root.querySelector<HTMLButtonElement>('[data-toggle-autocast]')?.addEventListener('click', () => this.toggleAutoCastPref());
+    root.querySelector<HTMLButtonElement>('[data-toggle-haptics]')?.addEventListener('click', () => this.toggleHapticsPref());
+    root.querySelector<HTMLButtonElement>('[data-toggle-notifications]')?.addEventListener('click', () => {
+      void this.toggleNotificationsPref();
+    });
+  }
+
+  private toggleAutoCastPref(): void {
+    this.castStore.prefs.autoCast = !this.castStore.prefs.autoCast;
+    saveCastingStore(this.castStore);
+    audio.unlock();
+    audio.playTap();
+    this.queueToast(this.castStore.prefs.autoCast ? 'Automatic cast on (next cast)' : 'Automatic cast off');
+    this.renderAuxModal();
+    this.focusModalControl('[data-toggle-autocast]');
+    this.syncAuxUI();
+  }
+
+  private toggleHapticsPref(): void {
+    if (!isHapticsSupported()) {
+      this.castStore.prefs.haptics = false;
+      saveCastingStore(this.castStore);
+      this.queueToast('Vibration is not available on this device');
+      this.renderAuxModal();
+      return;
+    }
+    this.castStore.prefs.haptics = !this.castStore.prefs.haptics;
+    saveCastingStore(this.castStore);
+    audio.unlock();
+    audio.playTap();
+    this.queueToast(this.castStore.prefs.haptics ? 'Haptics on' : 'Haptics off');
+    this.renderAuxModal();
+    this.focusModalControl('[data-toggle-haptics]');
+    this.syncAuxUI();
+  }
+
+  private async toggleNotificationsPref(): Promise<void> {
+    if (!isNotificationsSupported()) {
+      this.castStore.prefs.notifications = false;
+      saveCastingStore(this.castStore);
+      this.queueToast('Device notifications are not supported here');
+      this.renderAuxModal();
+      this.focusModalControl('[data-toggle-notifications]');
+      return;
+    }
+    const current: DeviceNotificationPermission = getNotificationPermission();
+    if (this.castStore.prefs.notifications && current === 'granted') {
+      this.castStore.prefs.notifications = false;
+      saveCastingStore(this.castStore);
+      this.queueToast('Device notifications off');
+      this.renderAuxModal();
+      this.focusModalControl('[data-toggle-notifications]');
+      this.syncAuxUI();
+      return;
+    }
+    if (current === 'denied') {
+      this.castStore.prefs.notifications = false;
+      saveCastingStore(this.castStore);
+      this.queueToast('Notifications are blocked in browser settings');
+      this.renderAuxModal();
+      this.focusModalControl('[data-toggle-notifications]');
+      return;
+    }
+    let result: DeviceNotificationPermission = current;
+    if (result === 'default') result = await requestNotificationPermission();
+    if (result === 'granted') {
+      this.castStore.prefs.notifications = true;
+      saveCastingStore(this.castStore);
+      this.queueToast('Device notifications on');
+    } else {
+      this.castStore.prefs.notifications = false;
+      saveCastingStore(this.castStore);
+      this.queueToast(result === 'denied' ? 'Notifications were not allowed' : 'Notifications are not available');
+    }
+    this.renderAuxModal();
+    this.focusModalControl('[data-toggle-notifications]');
+    this.syncAuxUI();
+  }
+
+  private buildTidesHtml(now: number): string {
+    const state = getTideState(now);
+    const meta = TIDE_STAGE_META[state.stage];
+    const nextLine = `${TIDE_STAGE_META[state.nextStage].name} in ${formatTideDuration(state.msToNextStage)}`;
+    const segments = TIDE_STAGES.map((s) => {
+      const m = TIDE_STAGE_META[s];
+      const active = s === state.stage;
+      const total = Math.max(1, state.stageElapsedMs + state.stageRemainingMs);
+      const pct = active ? Math.round((state.stageElapsedMs / total) * 100) : 0;
+      return `<div class="tide-seg${active ? ' active' : ''}" style="--seg-color:${m.color}">
+        <span class="tide-seg-label">${m.icon} ${m.short}</span>
+        <span class="tide-seg-track"><span style="width:${pct}%"></span></span>
+      </div>`;
+    }).join('');
+    const zoneRows = TIDE_ZONE_ORDER.map((id) => {
+      const zone = ZONE_MAP[id];
+      const effects = getTideDiveEffects(id, state.stage);
+      const fav = effects.favourable;
+      const boost = Object.entries(effects.speciesWeights)
+        .map(([spId, mult]) => `${SPECIES_MAP[spId]?.name ?? spId} ×${mult}`)
+        .join(' · ');
+      const featureText =
+        effects.feature === 'side_pool'
+          ? `${effects.poolLabel} open (temporary side pool)`
+          : effects.feature === 'cache'
+            ? `${effects.cacheLabel} exposed (low-water cache)`
+            : '';
+      const unlocked = this.save.unlockedZones.includes(id);
+      const skillOk = this.save.anglerSkill >= zone.requiredSkill;
+      const canCast = unlocked && skillOk;
+      const btnLabel = !unlocked ? 'Locked' : !skillOk ? `Skill ${zone.requiredSkill}` : 'Cast here';
+      const effectLine = [featureText, boost].filter(Boolean).join(' · ');
+      return `<article class="tide-zone${fav ? ' favourable' : ''}" data-tide-zone="${id}">
+        <div class="tide-zone-head">
+          <div class="tide-zone-title">
+            <strong>${escapeHtml(zone.name)}</strong>
+            ${fav ? '<span class="tide-badge tide-badge-fav">Favourable now</span>' : ''}
+          </div>
+          <button type="button" class="btn btn-primary tide-cast-btn" data-tide-cast="${id}"${canCast ? '' : ' disabled'}>${escapeHtml(btnLabel)}</button>
+        </div>
+        <div class="tide-zone-window${fav ? ' fav' : ''}" data-tide-zone-window="${id}">${escapeHtml(this.tideWindowLabel(id, now))}</div>
+        <div class="tide-zone-effect">${escapeHtml(effectLine)}</div>
+      </article>`;
+    }).join('');
+    return `
+      <section class="tide-hero" style="--tide-color:${meta.color}" aria-label="Current tide">
+        <div class="tide-hero-main">
+          <span class="tide-hero-icon" aria-hidden="true">${meta.icon}</span>
+          <div>
+            <div class="tide-hero-name">${escapeHtml(meta.name)}</div>
+            <div class="tide-hero-sub">Next: <span data-tide-tick="next">${escapeHtml(nextLine)}</span></div>
+          </div>
+        </div>
+        <p class="tide-hero-blurb">${escapeHtml(meta.blurb)}</p>
+      </section>
+      <div class="tide-cycle" role="img" aria-label="Six-hour tide cycle: ${escapeHtml(TIDE_STAGES.map((s) => TIDE_STAGE_META[s].name).join(', then '))}">${segments}</div>
+      <div class="tide-zones" aria-label="Zones and tides">${zoneRows}</div>
+      <p class="tide-footnote">Tide effects apply to regular dives only. Permanent zone unlocks, weekly festivals and Endless rules stay independent. Every species remains catchable outside its bonus window.</p>
+    `;
+  }
+
+  private bindTidesModalEvents(): void {
+    this.auxModalRoot?.querySelectorAll<HTMLButtonElement>('[data-tide-cast]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.tideCast as ZoneId | undefined;
+        if (!id) return;
+        this.closeAuxModal();
+        this.startDive(id);
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Debug panel (?debug=1 only)
   // -------------------------------------------------------------------------
 
@@ -2039,6 +2654,7 @@ export class TideglassGame {
       this.selectedFish,
       this.lastResult
     );
+    this.syncAuxUI();
   }
 
   private loop(now: number): void {
@@ -2103,5 +2719,6 @@ export class TideglassGame {
   destroy(): void {
     cancelAnimationFrame(this.rafId);
     persistSave(this.save);
+    this.persistOptionalStores();
   }
 }

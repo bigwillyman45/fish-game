@@ -63,9 +63,37 @@ import {
 } from '../data/leviathans';
 import { MUTATOR_MAP } from '../data/mutators';
 import { drawFish } from './fishRenderer';
+import {
+  CAST_ENTRY_SEC,
+  CAST_FULL_AUTO_LAUNCH_SEC,
+  applyKeyboardAim,
+  getCastAimFromDrag,
+  getCastChargeRatio,
+  getCastEntryDepthPx,
+  getCastEntryX,
+  getCastEntryY,
+  getCastLandingX,
+  getCastPreview,
+  triggerCastHaptic,
+  type CastGestureKind,
+  type CastLane,
+  type CastPreview,
+  type CastStage
+} from '../casting';
+import { TIDE_STAGE_META, getTideDiveEffects, type TideDiveEffects, type TideStage } from '../tides';
 
 const PX_PER_METER = 32;
 const SURFACE_SCREEN_Y = 178; // Sky above surface at start/end
+/** Stable left/right side for each zone's temporary high-tide pool or low-tide cache. */
+const TIDE_ZONE_SIDE: Record<ZoneId, -1 | 1> = {
+  shallow: -1,
+  kelp: 1,
+  shipwreck: -1,
+  trench: 1,
+  cathedral: -1,
+  caldera: 1,
+  astral: -1
+};
 
 /** No hazard (generated or spawned mid-dive) may sit above this depth: roughly the first 2s of descent. */
 export const HAZARD_GRACE_METERS = 12;
@@ -80,11 +108,6 @@ export const MOVING_HAZARD_WINDOW_METERS = 9;
 const HAZARD_SPEED_RAMP_MIN = 0.72;
 const HAZARD_SPEED_RAMP_MAX = 1.0;
 const HAZARD_SPEED_RAMP_FULL_METERS = 300;
-
-/** Seconds of holding during the casting phase to reach a full charge. */
-const CAST_MAX_HOLD_SEC = 1.0;
-/** World px of extra starting depth a fully charged cast skips through. */
-const CAST_START_DEPTH_PX = 36;
 
 /** Patrol speed multiplier for a moving hazard at the given depth (m). Exported for tests. */
 export function getHazardPatrolSpeedMult(depthMeters: number): number {
@@ -215,9 +238,28 @@ interface WallBump {
   hue: number;
 }
 
+interface DiveTideFeature {
+  id: number;
+  kind: 'side_pool' | 'cache';
+  x: number;
+  y: number;
+  radius: number;
+  phase: number;
+  label: string;
+}
+
 export interface DiveLiveStats {
   zoneId: ZoneId;
   phase: DivePhase;
+  castStage: CastStage;
+  castGesture: CastGestureKind;
+  castCharge: number;
+  castAim: number;
+  castLane: CastLane;
+  castLandingX: number;
+  castEntryDepthMeters: number;
+  castFull: boolean;
+  tideStage: TideStage | null;
   depth: number;
   maxLineDepth: number;
   pearls: number;
@@ -245,6 +287,14 @@ export interface DiveStartOptions {
   /** Force the zone's leviathan to lurk this dive (debug). */
   forceBoss?: boolean;
   weatherId?: WeatherId;
+  /** Tide stage frozen at cast launch. Ignored in Endless so weekly rules stay independent. */
+  tide?: TideStage | null;
+  /** Wait for the player's aim/charge gesture instead of the legacy auto quick cast. */
+  manualCast?: boolean;
+  /** Optional accessibility auto-cast: charges a centred cast and launches it. */
+  autoCast?: boolean;
+  /** Optional vibration feedback for full charge and landed catches. */
+  haptics?: boolean;
 }
 
 const BOSS_HOLD_Y = 3.5 * PX_PER_METER; // The leviathan keeps the hook below this until the fight resolves.
@@ -310,13 +360,33 @@ export class DiveScene {
   private brokenHookRot = 0;
 
   private pointerActive = false;
+  /** Pointer that owns steering/dragging in play; extra fingers are ignored. */
+  private steeringPointerId: number | null = null;
   private keys = new Set<string>();
-  /** True while the player holds the screen (or Space) during the casting phase to charge a deeper cast. */
-  private castHoldActive = false;
+  // Drop 8 casting: aim/charge is separated from the entry arc that plays after launch.
+  private castStage: CastStage = 'aim';
+  private castGestureKind: CastGestureKind = 'none';
+  private castGesturePointerId: number | null = null;
+  private castPointerAnchorX = 0;
   /** Seconds the cast has been charged this cast. */
   private castHoldSec = 0;
-  /** 0..1 charge level used for the deeper-cast start depth and entry arc. */
+  /** 0..1 charge level used for the entry depth and launch arc. */
   private castChargeRatio = 0;
+  /** Continuous lane aim in -1..1 (left..right), clamped to the water on preview. */
+  private castAim = 0;
+  private castElapsed = 0;
+  private castLandingX = 195;
+  private castFlightFromX = 195;
+  private castFlightCharge = 0;
+  private castSplashed = false;
+  private castFullAnnounced = false;
+  private manualCast = false;
+  private autoCastEnabled = false;
+  private hapticsEnabled = false;
+  // Drop 9 tide: frozen at cast launch, only for non-Endless dives.
+  private tideStage: TideStage | null = null;
+  private tideEffects: TideDiveEffects | null = null;
+  private tideFeatures: DiveTideFeature[] = [];
 
   private fish: DiveFish[] = [];
   private attached: AttachedFish[] = [];
@@ -377,7 +447,7 @@ export class DiveScene {
     this.zoneId = zoneId;
     this.phase = 'casting';
     this.time = 0;
-    this.phaseTimer = 0.48;
+    this.phaseTimer = 0;
     this.hitstopTimer = 0;
     this.shakeTimer = 0;
     this.shakeAmp = 0;
@@ -385,10 +455,24 @@ export class DiveScene {
     this.shieldFlashAlpha = 0;
     this.finished = false;
     this.pointerActive = false;
+    this.steeringPointerId = null;
     this.keys.clear();
-    this.castHoldActive = false;
+    this.castStage = 'aim';
+    this.castGestureKind = 'none';
+    this.castGesturePointerId = null;
+    this.castPointerAnchorX = 0;
     this.castHoldSec = 0;
     this.castChargeRatio = 0;
+    this.castAim = 0;
+    this.castElapsed = 0;
+    this.castLandingX = this.width * 0.5;
+    this.castFlightFromX = this.width * 0.5;
+    this.castFlightCharge = 0;
+    this.castSplashed = false;
+    this.castFullAnnounced = false;
+    this.manualCast = options.manualCast === true;
+    this.autoCastEnabled = options.autoCast === true;
+    this.hapticsEnabled = options.haptics === true;
 
     const zone = ZONE_MAP[zoneId];
     this.modifiers = modifiers;
@@ -397,6 +481,9 @@ export class DiveScene {
     this.pools = [];
     this.pearlBonusMult = getPlayerLevelPearlBonus(save.level);
     this.endless = modifiers.endless === true;
+    // Tide effects apply to regular dives only; Endless keeps its own weekly ruleset.
+    this.tideStage = !this.endless && options.tide ? options.tide : null;
+    this.tideEffects = this.tideStage ? getTideDiveEffects(zoneId, this.tideStage) : null;
     const mutator = this.endless && modifiers.mutator ? MUTATOR_MAP[modifiers.mutator] : undefined;
     this.mutatorFx = mutator?.effects ?? null;
     this.mutatorId = mutator?.id;
@@ -434,7 +521,7 @@ export class DiveScene {
     this.bonusTokens = 0;
 
     this.hookX = this.width * 0.5;
-    this.hookY = -12;
+    this.hookY = -60;
     this.hookVx = 0;
     this.targetX = this.hookX;
     this.cameraY = -SURFACE_SCREEN_Y;
@@ -451,6 +538,7 @@ export class DiveScene {
     this.hazards = [];
     this.particles = [];
     this.walls = [];
+    this.tideFeatures = [];
     this.catches = [];
     this.catchStreak = 0;
     this.nearMissCount = 0;
@@ -473,11 +561,26 @@ export class DiveScene {
     audio.playDiveStart();
   }
 
+  /** Pure-ish snapshot of the casting gesture for HUD/tests. */
+  getCastPreview(): CastPreview {
+    return getCastPreview(this.width, this.castChargeRatio, this.castAim);
+  }
+
   getLiveStats(): DiveLiveStats {
+    const cast = this.getCastPreview();
     return {
       zoneId: this.zoneId,
       phase: this.phase,
-      depth: Math.max(0, Math.round(this.hookY / PX_PER_METER)),
+      castStage: this.castStage,
+      castGesture: this.castGestureKind,
+      castCharge: cast.chargeRatio,
+      castAim: cast.aim,
+      castLane: cast.lane,
+      castLandingX: cast.landingX,
+      castEntryDepthMeters: cast.entryDepthMeters,
+      castFull: cast.full,
+      tideStage: this.tideStage,
+      depth: this.phase === 'casting' && this.castStage === 'aim' ? 0 : Math.max(0, Math.round(this.hookY / PX_PER_METER)),
       maxLineDepth: this.maxLineDepth,
       pearls: this.pearlsCollected,
       catches: this.catches.length,
@@ -609,30 +712,139 @@ export class DiveScene {
     }
   }
 
-  handlePointerDown(x: number): void {
+  private clampPointerX(x: number): number {
+    return Math.min(this.width - 30, Math.max(30, x));
+  }
+
+  handlePointerDown(x: number, pointerId: number = 0): void {
+    // Aiming/charging owns the primary pointer; extra fingers are ignored.
+    // Legacy callers that did not opt into manualCast keep the old steering-only cast.
+    if (this.phase === 'casting' && this.castStage === 'aim' && this.manualCast) {
+      if (this.castGestureKind === 'pointer') return;
+      this.cancelCastGesture(); // switching from keyboard/auto to a touch gesture
+      this.castGestureKind = 'pointer';
+      this.castGesturePointerId = pointerId;
+      this.castPointerAnchorX = x;
+      this.pointerActive = true;
+      this.steeringPointerId = pointerId;
+      this.targetX = this.clampPointerX(x);
+      return;
+    }
+    if (this.pointerActive) return;
     this.pointerActive = true;
-    if (this.phase === 'casting') this.castHoldActive = true;
-    this.targetX = Math.min(this.width - 30, Math.max(30, x));
+    this.steeringPointerId = pointerId;
+    this.targetX = this.clampPointerX(x);
   }
 
-  handlePointerMove(x: number): void {
+  handlePointerMove(x: number, pointerId: number = 0): void {
+    if (this.phase === 'casting' && this.castStage === 'aim' && this.castGestureKind === 'pointer') {
+      if (pointerId !== this.castGesturePointerId) return;
+      this.castAim = getCastAimFromDrag(x - this.castPointerAnchorX, this.width);
+      return;
+    }
     if (!this.pointerActive) return;
-    this.targetX = Math.min(this.width - 30, Math.max(30, x));
+    if (this.steeringPointerId !== null && pointerId !== this.steeringPointerId) return;
+    this.targetX = this.clampPointerX(x);
   }
 
-  handlePointerUp(): void {
+  handlePointerUp(pointerId: number = 0): void {
+    if (this.phase === 'casting' && this.castStage === 'aim' && this.castGestureKind === 'pointer') {
+      if (pointerId !== this.castGesturePointerId) return;
+      this.launchCast('pointer', false);
+      return;
+    }
+    if (!this.pointerActive) return;
+    if (this.steeringPointerId !== null && pointerId !== this.steeringPointerId) return;
     this.pointerActive = false;
-    this.castHoldActive = false;
+    this.steeringPointerId = null;
+  }
+
+  /** Pointer loss / blur: cancel the unlaunched gesture cleanly without spending or launching. */
+  handlePointerCancel(pointerId: number = 0): void {
+    if (this.phase === 'casting' && this.castStage === 'aim' && this.castGestureKind === 'pointer') {
+      if (this.castGesturePointerId !== pointerId) return; // extra finger lift never cancels the cast
+      this.cancelCastGesture();
+      return;
+    }
+    if (this.pointerActive && (this.steeringPointerId === null || this.steeringPointerId === pointerId)) {
+      this.pointerActive = false;
+      this.steeringPointerId = null;
+    }
+  }
+
+  /** Window blur / tab hide: drop held keys and pointers, cancelling an unlaunched cast gesture. */
+  cancelInput(): void {
+    this.keys.clear();
+    this.pointerActive = false;
+    this.steeringPointerId = null;
+    this.cancelCastGesture();
+  }
+
+  /** Cancel any in-progress aim/charge gesture (pointer, keyboard or auto) without launching. */
+  cancelCastGesture(): void {
+    if (this.phase !== 'casting' || this.castStage !== 'aim') return;
+    this.castGestureKind = 'none';
+    this.castGesturePointerId = null;
+    this.castHoldSec = 0;
+    this.castChargeRatio = 0;
+    this.castAim = 0;
+    this.castFullAnnounced = false;
+    this.pointerActive = false;
+    this.steeringPointerId = null;
+    this.hookX = this.width * 0.5;
+    this.hookY = -60;
+  }
+
+  private launchCast(source: CastGestureKind, keepPointerHeld: boolean): void {
+    if (this.phase !== 'casting' || this.castStage !== 'aim') return;
+    const charge = this.castChargeRatio;
+    const landingX = getCastLandingX(this.width, this.castAim);
+    const heldPointerId = keepPointerHeld
+      ? source === 'pointer'
+        ? this.castGesturePointerId
+        : this.steeringPointerId
+      : null;
+    this.castFlightCharge = charge;
+    this.castLandingX = landingX;
+    this.castFlightFromX = Math.min(this.width - 16, Math.max(16, this.width * 0.5));
+    this.castStage = 'flight';
+    this.phaseTimer = CAST_ENTRY_SEC;
+    this.castSplashed = false;
+    this.castGestureKind = 'none';
+    this.castGesturePointerId = null;
+    this.pointerActive = keepPointerHeld;
+    this.steeringPointerId = heldPointerId;
+    // Keep steering centred on the chosen landing lane after launch.
+    this.targetX = landingX;
+    this.hookVx = 0;
+    this.hookX = this.castFlightFromX;
+    this.hookY = getCastEntryY(0, charge);
+    this.cameraY = -SURFACE_SCREEN_Y;
   }
 
   handleKeyDown(key: string): void {
     const lower = key.toLowerCase();
     const isFresh = !this.keys.has(lower);
     this.keys.add(lower);
+    const aiming = this.phase === 'casting' && this.castStage === 'aim' && this.manualCast;
+    // Each arrow press/repeat nudges the landing marker by one lane half-step.
+    if ((lower === 'arrowleft' || lower === 'arrowright') && aiming && this.castGestureKind !== 'pointer') {
+      this.castAim = applyKeyboardAim(this.castAim, lower === 'arrowleft' ? -1 : 1, 0.5);
+    }
     if (!isFresh) return;
     if (key === ' ') {
-      if (this.phase === 'casting') {
-        this.castHoldActive = true;
+      if (aiming) {
+        if (this.castGestureKind === 'pointer') return; // active touch gesture owns the cast
+        if (this.castGestureKind !== 'keyboard') {
+          // Start charging without discarding the lane chosen with the arrow keys.
+          this.castHoldSec = 0;
+          this.castChargeRatio = 0;
+          this.castFullAnnounced = false;
+          this.pointerActive = false;
+          this.steeringPointerId = null;
+        }
+        this.castGestureKind = 'keyboard';
+        this.castGesturePointerId = null;
       } else {
         this.triggerTug();
       }
@@ -644,7 +856,15 @@ export class DiveScene {
   handleKeyUp(key: string): void {
     const lower = key.toLowerCase();
     this.keys.delete(lower);
-    if (lower === ' ') this.castHoldActive = false;
+    if (
+      key === ' ' &&
+      this.manualCast &&
+      this.phase === 'casting' &&
+      this.castStage === 'aim' &&
+      this.castGestureKind === 'keyboard'
+    ) {
+      this.launchCast('keyboard', false);
+    }
   }
 
   private pickSpeciesForDepth(
@@ -671,7 +891,9 @@ export class DiveScene {
 
     let total = 0;
     const pool = list.map((s) => {
-      const w = weights[s.rarity];
+      // Tide boosts only increase selected species' shares; baseline species stay in the pool.
+      const tideMult = this.tideEffects?.speciesWeights[s.id] ?? 1;
+      const w = weights[s.rarity] * tideMult;
       total += w;
       return { s, w };
     });
@@ -750,6 +972,7 @@ export class DiveScene {
     }
 
     this.generatePools();
+    this.generateTideFeatures();
 
     // Guarantee enticing deeper silhouettes just below MAX LINE when line hasn't mastered this zone!
     if (this.maxLineDepth < zone.maxDepthMeters) {
@@ -927,6 +1150,81 @@ export class DiveScene {
         this.pools.push({ id: this.nextId++, kind, x, y, radius, phase: Math.random() * Math.PI * 2 });
         break;
       }
+    }
+  }
+
+  /** Drop 9: one temporary side pool (high water) or exposed cache (low water) per tidal dive. */
+  private generateTideFeatures(): void {
+    const fx = this.tideEffects;
+    if (!fx || !fx.feature || this.endless) return;
+    const zone = ZONE_MAP[this.zoneId];
+    const radius = 30;
+    const maxY = Math.min(zone.maxDepthMeters * PX_PER_METER - 36, this.maxLinePx - 42);
+    const minY = Math.max(4.6 * PX_PER_METER, Math.min(maxY, this.maxLinePx * 0.45));
+    if (!(maxY > minY)) return;
+    const baseY = minY + (maxY - minY) * 0.55;
+    const onLeft = TIDE_ZONE_SIDE[this.zoneId] === -1;
+    const sideX = onLeft
+      ? Math.max(radius + 14, Math.min(this.width * 0.24, this.width - radius - 14))
+      : Math.min(this.width - radius - 14, Math.max(this.width * 0.76, radius + 14));
+    let chosenY = baseY;
+    for (const offset of [0, -36, 36, -70, 70]) {
+      const y = Math.min(maxY, Math.max(minY, baseY + offset));
+      const blocked = this.hazards.some((h) => Math.hypot(h.x - sideX, h.y - y) < h.radius + radius + 30);
+      const nearPool = this.pools.some((p) => Math.hypot(p.x - sideX, p.y - y) < p.radius + radius + 26);
+      if (!blocked && !nearPool) {
+        chosenY = y;
+        break;
+      }
+    }
+    this.tideFeatures.push({
+      id: this.nextId++,
+      kind: fx.feature,
+      x: sideX,
+      y: chosenY,
+      radius,
+      phase: Math.random() * Math.PI * 2,
+      label: fx.featureLabel ?? (fx.feature === 'side_pool' ? 'High-tide side pool' : 'Low-tide cache')
+    });
+  }
+
+  private consumeTideFeature(feature: DiveTideFeature): void {
+    const fx = this.tideEffects;
+    if (!fx) return;
+    const zone = ZONE_MAP[this.zoneId];
+    const frac = Math.min(1, feature.y / (zone.maxDepthMeters * PX_PER_METER));
+    if (feature.kind === 'side_pool') {
+      const count = 2;
+      let speciesName = '';
+      for (let i = 0; i < count; i++) {
+        const sp = this.pickSpeciesForDepth(frac, 1);
+        if (!sp) continue;
+        if (i === 0) speciesName = sp.name;
+        const side = i === 0 ? -1 : 1;
+        const sx = Math.min(this.width - 46, Math.max(46, feature.x + side * (34 + Math.random() * 22)));
+        const sy = Math.min(this.maxLinePx - 12, Math.max(3.4 * PX_PER_METER, feature.y + (Math.random() - 0.35) * 70));
+        this.spawnFishAt(sp, sx, sy);
+      }
+      audio.playBubble(1.5);
+      this.spawnBurst(feature.x, feature.y, '#6fd6ff', 16);
+      this.spawnRipple(feature.x, feature.y, '#d8f6ff', 12, 0.45);
+      this.spawnText(
+        feature.x,
+        feature.y - 22,
+        `${feature.label}!${speciesName ? ` ${speciesName} shoal` : ' Shoal stirs'}`,
+        '#8fe6ff'
+      );
+    } else {
+      const base = 8 + Math.floor(Math.random() * 5);
+      const gained = Math.max(
+        4,
+        Math.round(base * zone.pearlMultiplier * this.pearlBonusMult * this.modifiers.pearlMult)
+      );
+      this.pearlsCollected += gained;
+      audio.playPearl(4);
+      this.spawnBurst(feature.x, feature.y, '#ffd37a', 14);
+      this.spawnRipple(feature.x, feature.y, '#fff1c2', 12, 0.45);
+      this.spawnText(feature.x, feature.y - 22, `Low-tide cache! +${gained}`, '#ffd37a');
     }
   }
 
@@ -1168,6 +1466,8 @@ export class DiveScene {
     });
     this.hitstopTimer = 0.048;
     audio.playCatch(f.species.rarity, f.isNew);
+    // Landed-catch haptic (optional) with the ripple/burst/label as its visual equivalent.
+    triggerCastHaptic('landed_catch', this.hapticsEnabled);
     this.catchStreak += 1;
     if (this.catchStreak >= 2) {
       audio.playCombo(this.catchStreak);
@@ -1249,23 +1549,100 @@ export class DiveScene {
 
     // Phase state machine
     if (this.phase === 'casting') {
-      this.phaseTimer -= dt;
-      if (this.castHoldActive) this.castHoldSec += dt;
-      this.castChargeRatio = Math.min(1, this.castHoldSec / CAST_MAX_HOLD_SEC);
-      const t = 1 - Math.max(0, this.phaseTimer / 0.48);
-      // A held cast slings the hook deeper: the splash point starts below the
-      // surface line and the entry arc is steeper, so a perfect hold skips the
-      // slow top of the sink. Release before the meter fills for a shorter hop.
-      const startDepth = this.castChargeRatio * CAST_START_DEPTH_PX;
-      this.hookY = -60 + startDepth + Math.pow(t, 1.55 - this.castChargeRatio * 0.55) * (78 - startDepth);
-      this.cameraY = -SURFACE_SCREEN_Y;
-      if (this.phaseTimer <= 0) {
-        this.phase = 'descending';
-        this.spawnSplash(this.hookX, 0, 12);
-        if (this.castChargeRatio > 0.15) {
-          this.spawnText(this.hookX, this.hookY - 24, this.castChargeRatio > 0.9 ? 'DEEP CAST!' : 'CAST!', '#9ff4ff');
+      if (this.castStage === 'aim') {
+        this.castElapsed += dt;
+        // Legacy/default mode (or the optional auto-cast) with no gesture yet:
+        // legacy launches a quick centred tap; auto-cast fills a centred charge.
+        if (this.castGestureKind === 'none') {
+          if (this.autoCastEnabled) {
+            this.castGestureKind = 'auto';
+            this.castHoldSec = 0;
+            this.castChargeRatio = 0;
+            this.castAim = 0;
+          } else if (!this.manualCast && this.castElapsed <= dt * 1.5) {
+            this.castAim = 0;
+            // Keep an already-held steering pointer alive across the legacy quick cast.
+            this.launchCast('idle', this.pointerActive);
+            return;
+          }
         }
-        this.castHoldActive = false;
+
+        const charging =
+          this.castGestureKind === 'pointer' || this.castGestureKind === 'keyboard' || this.castGestureKind === 'auto';
+        if (charging) {
+          this.castHoldSec += dt;
+          this.castChargeRatio = getCastChargeRatio(this.castHoldSec);
+          if (!this.castFullAnnounced && this.castChargeRatio >= 1) {
+            this.castFullAnnounced = true;
+            const fullPreview = getCastPreview(this.width, this.castChargeRatio, this.castAim);
+            // Visual equivalent of the full-charge haptic: pulse ring + label + glowing meter.
+            this.particles.push({
+              x: fullPreview.landingX,
+              y: 0,
+              vx: 0,
+              vy: 0,
+              size: 12,
+              color: '#ffe37a',
+              alpha: 0.95,
+              life: 0.46,
+              maxLife: 0.46,
+              kind: 'ring'
+            });
+            this.spawnText(fullPreview.landingX, -30, 'FULL CHARGE!', '#ffe37a');
+            triggerCastHaptic('full_charge', this.hapticsEnabled);
+          }
+          // Manual play waits for release (aim stays adjustable at full charge).
+          // Auto-cast and legacy held gestures launch once the full-charge grace ends.
+          const autoLaunch = this.castGestureKind === 'auto' || !this.manualCast;
+          if (autoLaunch && this.castHoldSec >= CAST_FULL_AUTO_LAUNCH_SEC) {
+            const keepHeld = this.castGestureKind === 'pointer' && this.pointerActive;
+            this.launchCast(this.castGestureKind, keepHeld);
+            return;
+          }
+        }
+
+        const preview = getCastPreview(this.width, this.castChargeRatio, this.castAim);
+        this.castLandingX = preview.landingX;
+        this.hookX = this.width * 0.5;
+        this.hookY = -60 + Math.sin(this.time * 3.4) * 3;
+        this.cameraY = -SURFACE_SCREEN_Y;
+        return;
+      }
+
+      if (this.castStage === 'flight') {
+        this.phaseTimer -= dt;
+        const p = Math.min(1, Math.max(0, 1 - this.phaseTimer / CAST_ENTRY_SEC));
+        this.hookX = getCastEntryX(p, this.castFlightFromX, this.castLandingX);
+        this.hookY = getCastEntryY(p, this.castFlightCharge);
+        if (!this.castSplashed && this.hookY >= 0) {
+          this.castSplashed = true;
+          this.spawnSplash(this.hookX, 0, 12);
+        }
+        this.cameraY = -SURFACE_SCREEN_Y;
+        if (this.phaseTimer <= 0) {
+          this.hookX = this.castLandingX;
+          this.hookY = getCastEntryDepthPx(this.castFlightCharge);
+          this.maxDepthReached = Math.max(this.maxDepthReached, this.hookY / PX_PER_METER);
+          this.phase = 'descending';
+          this.castStage = 'done';
+          this.phaseTimer = 0;
+          if (!this.castSplashed) {
+            this.castSplashed = true;
+            this.spawnSplash(this.hookX, 0, 12);
+          }
+          if (this.castFlightCharge > 0.9) {
+            this.spawnText(this.hookX, this.hookY - 24, 'DEEP CAST!', '#ffe37a');
+          } else if (this.castFlightCharge > 0.15) {
+            this.spawnText(this.hookX, this.hookY - 24, 'CAST!', '#9ff4ff');
+          }
+          // Control is handed back to steering and Tug from the next frame on.
+          this.castGestureKind = 'none';
+          this.castGesturePointerId = null;
+          this.castHoldSec = 0;
+          this.castChargeRatio = 0;
+          this.castAim = 0;
+        }
+        return;
       }
       return;
     }
@@ -1763,6 +2140,15 @@ export class DiveScene {
       }
     }
 
+    // 2c. Tide side pools / low-tide caches (kept separate from normal pools/orders)
+    for (let i = this.tideFeatures.length - 1; i >= 0; i--) {
+      const feature = this.tideFeatures[i];
+      if (Math.hypot(feature.x - this.hookX, feature.y - this.hookY) < feature.radius + hookR) {
+        this.tideFeatures.splice(i, 1);
+        this.consumeTideFeature(feature);
+      }
+    }
+
     // 3. Fish collisions (tight hitbox — no huge magnet!)
     for (let i = this.fish.length - 1; i >= 0; i--) {
       const f = this.fish[i];
@@ -2058,6 +2444,13 @@ export class DiveScene {
       this.drawPool(ctx, pool, sy);
     }
 
+    // 6b-ii. Tide side pools / low-tide caches
+    for (const feature of this.tideFeatures) {
+      const sy = feature.y - this.cameraY;
+      if (sy < -80 || sy > h + 80) continue;
+      this.drawTideFeature(ctx, feature, sy);
+    }
+
     // 6c. The leviathan, a huge shadow below the hook
     this.drawBoss(ctx);
 
@@ -2237,6 +2630,132 @@ export class DiveScene {
       ctx.fillRect(0, 0, w, h);
     }
 
+    // Drop 8: projected cast arc, landing marker and visible charge meter while aiming.
+    if (this.phase === 'casting' && this.castStage === 'aim') {
+      this.drawCastAimOverlay(ctx, surfaceSY);
+    }
+
+    ctx.restore();
+  }
+
+  /** Projected arc + clamped landing marker + power meter during the aim/charge gesture. */
+  private drawCastAimOverlay(ctx: CanvasRenderingContext2D, surfaceSY: number): void {
+    const w = this.width;
+    const h = this.height;
+    const preview = getCastPreview(w, this.castChargeRatio, this.castAim);
+    const rodTipX = w * 0.5;
+    const rodTipY = surfaceSY - 72;
+    const landingY = surfaceSY;
+    const charge = preview.chargeRatio;
+    const full = preview.full;
+    const charging = this.castGestureKind !== 'none';
+    const accent = full ? '#ffe37a' : charge > 0.5 ? '#8ff7ff' : '#b9f4ff';
+    const meta = TIDE_STAGE_META[this.tideStage ?? 'rising'];
+
+    ctx.save();
+    // Projected arc from rod tip to the predicted splash point.
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.82;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    ctx.moveTo(rodTipX, rodTipY);
+    const arcLift = 78 + charge * 28;
+    const midX = (rodTipX + preview.landingX) * 0.5;
+    const midY = Math.min(rodTipY, landingY) - arcLift;
+    ctx.quadraticCurveTo(midX, midY, preview.landingX, landingY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Moving landing-point marker clamped inside the water.
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
+    const markerR = 12 + pulse * 4 + charge * 6;
+    ctx.globalAlpha = 0.95;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(preview.landingX, landingY, markerR, markerR * 0.42, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.4;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.ellipse(preview.landingX, landingY, markerR * 0.72, markerR * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Vertical drop guide from preview marker toward the head-start depth.
+    ctx.globalAlpha = 0.28;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(preview.landingX, landingY + 8);
+    ctx.lineTo(preview.landingX, landingY + 44 + charge * 30);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Text near the landing marker: lane + projected start depth.
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.font = '700 11px Fredoka, Nunito, sans-serif';
+    const laneText = preview.lane === 'left' ? 'LEFT LANE' : preview.lane === 'right' ? 'RIGHT LANE' : 'CENTER';
+    const markerLabel = `${laneText} · ${preview.entryDepthMeters.toFixed(1)}m start`;
+    const labelY = Math.max(54, landingY - 16);
+    ctx.lineWidth = 3.4;
+    ctx.strokeStyle = 'rgba(6, 20, 36, 0.86)';
+    ctx.strokeText(markerLabel, preview.landingX, labelY);
+    ctx.fillStyle = accent;
+    ctx.fillText(markerLabel, preview.landingX, labelY);
+
+    // Visible power meter (moves with charge; glows at full charge).
+    const meterW = Math.min(236, w - 64);
+    const meterH = 16;
+    const meterX = (w - meterW) / 2;
+    const meterY = h - 190;
+    ctx.fillStyle = 'rgba(6, 22, 38, 0.82)';
+    ctx.strokeStyle = full ? '#ffe37a' : 'rgba(196, 245, 255, 0.45)';
+    ctx.lineWidth = full ? 2.4 : 1.6;
+    ctx.beginPath();
+    ctx.roundRect(meterX - 10, meterY - 12, meterW + 20, 58, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.beginPath();
+    ctx.roundRect(meterX, meterY, meterW, meterH, 8);
+    ctx.fill();
+    if (charge > 0.005) {
+      const fillW = Math.max(6, meterW * charge);
+      const grad = ctx.createLinearGradient(meterX, 0, meterX + meterW, 0);
+      grad.addColorStop(0, '#55e6e0');
+      grad.addColorStop(0.62, '#6fd6ff');
+      grad.addColorStop(1, full ? '#ffe37a' : '#b9f4ff');
+      ctx.fillStyle = grad;
+      ctx.globalAlpha = full ? 0.92 + 0.08 * pulse : 0.95;
+      ctx.beginPath();
+      ctx.roundRect(meterX, meterY, fillW, meterH, 8);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      // Moving charge marker.
+      const markerX = meterX + fillW;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(markerX, meterY - 3);
+      ctx.lineTo(markerX, meterY + meterH + 3);
+      ctx.stroke();
+    }
+
+    ctx.font = '700 11px Fredoka, Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    const meterText = full
+      ? 'FULL CHARGE! RELEASE TO CAST'
+      : charging
+        ? `${Math.round(charge * 100)}%  ·  ${preview.lane.toUpperCase()}  ·  ${this.castGestureKind === 'auto' ? 'AUTO CAST' : 'RELEASE TO CAST'}`
+        : this.autoCastEnabled
+          ? 'AUTO CAST · CENTRED'
+          : 'HOLD TO CHARGE · DRAG TO AIM · TAP TO CAST';
+    ctx.fillStyle = full ? '#ffe37a' : '#dff8ff';
+    ctx.fillText(meterText, w * 0.5, meterY - 20);
+    ctx.font = '600 10px Nunito, sans-serif';
+    ctx.fillStyle = meta.color;
+    ctx.fillText(`Tide: ${meta.name} · ←/→ aim · Hold Space`, w * 0.5, meterY + 36);
     ctx.restore();
   }
 
@@ -2563,8 +3082,13 @@ export class DiveScene {
     ctx.arc(bx + 2, by - 60, 8, Math.PI, 0);
     ctx.fill();
 
-    // Flexing curved fishing rod reaching over center water
-    const castFlex = this.phase === 'casting' ? Math.sin(this.phaseTimer * 9) * 26 : 0;
+    // Flexing curved fishing rod reaching over center water (bends with aim/charge, whips on launch)
+    const castFlex =
+      this.phase === 'casting'
+        ? this.castStage === 'aim'
+          ? this.castAim * 18 + Math.sin(this.time * 4) * 3
+          : Math.sin(this.phaseTimer * 9) * 26
+        : 0;
     const tension = this.phase === 'reeling' ? 14 : 6;
     const tipX = this.width * 0.5 + castFlex * 0.4;
     const tipY = surfaceSY - 72 + tension;
@@ -2577,6 +3101,75 @@ export class DiveScene {
     ctx.quadraticCurveTo(bx + 54, surfaceSY - 110 - castFlex * 0.3, tipX, tipY);
     ctx.stroke();
 
+    ctx.restore();
+  }
+
+  private drawTideFeature(ctx: CanvasRenderingContext2D, feature: DiveTideFeature, sy: number): void {
+    const isPool = feature.kind === 'side_pool';
+    const color = isPool ? '#6fd6ff' : '#ffd37a';
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 3.2 + feature.phase);
+    ctx.save();
+    const g = ctx.createRadialGradient(feature.x, sy, 4, feature.x, sy, feature.radius * 1.6);
+    g.addColorStop(0, isPool ? 'rgba(180, 245, 255, 0.34)' : 'rgba(255, 236, 180, 0.36)');
+    g.addColorStop(0.55, isPool ? 'rgba(111, 214, 255, 0.24)' : 'rgba(255, 211, 122, 0.22)');
+    g.addColorStop(1, 'rgba(111, 214, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(feature.x, sy, feature.radius * 1.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.globalAlpha = 0.7 + pulse * 0.28;
+    ctx.setLineDash(isPool ? [] : [5, 5]);
+    ctx.beginPath();
+    ctx.arc(feature.x, sy, feature.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (isPool) {
+      // Gentle side-pool wave rings.
+      for (let i = 0; i < 2; i++) {
+        const prog = (this.time * 0.7 + i * 0.5) % 1;
+        ctx.globalAlpha = (1 - prog) * 0.6;
+        ctx.beginPath();
+        ctx.ellipse(feature.x, sy, 9 + prog * 18, 4 + prog * 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#d8f8ff';
+      ctx.beginPath();
+      ctx.arc(feature.x, sy - 2, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Exposed cache: small open chest/lid diamond.
+      const r = 12 + pulse * 2;
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = 'rgba(255, 220, 140, 0.42)';
+      ctx.strokeStyle = '#ffe8aa';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(feature.x, sy - r);
+      ctx.lineTo(feature.x + r * 1.1, sy);
+      ctx.lineTo(feature.x, sy + r);
+      ctx.lineTo(feature.x - r * 1.1, sy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(feature.x, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 1;
+    ctx.font = '700 11px Fredoka, Nunito, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(6, 24, 40, 0.88)';
+    ctx.strokeText(feature.label, feature.x, sy + feature.radius + 17);
+    ctx.fillStyle = color;
+    ctx.fillText(feature.label, feature.x, sy + feature.radius + 17);
     ctx.restore();
   }
 

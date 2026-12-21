@@ -1,6 +1,8 @@
 // Side-effect import: wires the tank->dive bonus provider into fishing.ts.
 // (Must be a separate import; ecosystem.ts stays function-body-only with storage.)
 import './data/ecosystem';
+import { sanitizeCompetitions } from './competitions';
+import { sanitizeHarbour } from './data/harbour';
 import { sanitizeAmbienceOn, sanitizeMusicTrack } from './soundscape';
 import { createVisitorState, isMorph, VISITORS } from './data/hatchery';
 import { ACHIEVEMENT_MAP, TITLE_MAP } from './data/achievements';
@@ -196,6 +198,8 @@ export function createDefaultSave(): SaveState {
     museumFame: 0,
     museumDonated: {},
     museumClaimed: [],
+    harbour: sanitizeHarbour(null),
+    competitions: sanitizeCompetitions(null),
     festivalCatches: {},
     orders: [],
     orderSeq: 0,
@@ -823,6 +827,8 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
     museumFame,
     museumDonated,
     museumClaimed,
+    harbour: sanitizeHarbour(p.harbour, now),
+    competitions: sanitizeCompetitions(p.competitions),
     festivalCatches,
     orders,
     orderSeq,

@@ -281,9 +281,11 @@ describe('festival dive smoke', () => {
       if (!result) continue;
       for (const c of result.catches) {
         if (c.speciesId === fest.speciesId) {
-          festivalCatches++;
-          expect(c.isNew).toBe(true);
-          expect(c.xpEarned).toBe(Math.round(SPECIES_MAP[c.speciesId].xpValue * 1.6));
+          // A second festival catch on the same line already counts as discovered.
+          const first = festivalCatches++ === 0;
+          expect(c.isNew).toBe(first);
+          expect(c.xpEarned).toBe(Math.round(SPECIES_MAP[c.speciesId].xpValue * (first ? 1.6 : 1)));
+          expect(save.discoveries[c.speciesId]).toBeUndefined();
         }
       }
     }

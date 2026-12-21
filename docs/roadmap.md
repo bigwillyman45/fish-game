@@ -77,9 +77,9 @@ Focus: bring dynamic ocean rhythms to both the aquarium and dive scenes, expand 
 
 ---
 
-## Proposed release order after Drop 7
+## Drops 8 to 14
 
-These are plans, not shipped features. The numbers below are starting points for playtesting. The [idea backlog](idea-backlog.md) tracks the original nine ideas. Finish the Drop 7 narrow-screen playtest before changing the Cast and Hatchery screens.
+Implemented locally. The sections below retain the design targets and release checks. Mobile, keyboard and offline playtests are still pending. The [idea backlog](idea-backlog.md) tracks the original nine ideas. Include the Drop 7 boss, Hatchery and Museum in the narrow-screen playtest.
 
 ## Drop 8 | Aim and cast
 

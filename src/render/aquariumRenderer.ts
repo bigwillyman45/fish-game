@@ -1,4 +1,5 @@
 import { audio } from '../audio';
+import { drawGarden } from './garden';
 import {
   DECOR_MAP,
   FEED_BOND_XP,
@@ -1614,6 +1615,19 @@ export class AquariumScene {
               s.targetY = Math.min(sandTop - bottomPad, Math.max(minY, sandTop - 40 - Math.random() * 52));
             }
           }
+          if (save.harbour?.gardens[save.activeTankId] && !isHungry && Math.random() < 0.35) {
+            // Shy fish shelter among the leaves. Schoolmates follow a single leader.
+            const leader = this.swimmers.find(other => other.speciesId === s.speciesId);
+            if (s.trait === 'shy' || leader === s) {
+              s.targetX = this.width * 0.36;
+              s.targetY = Math.max(minY, sandTop - bottomPad - 38);
+            } else if (leader) {
+              s.targetX = leader.x - leader.facing * (r + 23);
+              s.targetY = leader.y + Math.sin(s.phase) * 26;
+            }
+            s.targetX = Math.max(padX, Math.min(this.width - padX, s.targetX));
+            s.targetY = Math.max(minY, Math.min(maxY, s.targetY));
+          }
           s.wanderTimer = (2.6 + Math.random() * 3.8) * (s.trait === 'chill' ? 1.45 : 1);
         }
       }
@@ -2368,6 +2382,7 @@ export class AquariumScene {
     }
     ctx.restore();
 
+    drawGarden(ctx, save, this.width, sandTop, this.time);
     // 9. Mid decor
     for (const d of activeDefs) {
       if (d.layer === 'mid') this.drawDecor(ctx, d, sandTop, save);

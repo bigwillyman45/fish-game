@@ -1,0 +1,25 @@
+.reef-harbour {
+  padding: 0; color: #eefbff; background: linear-gradient(160deg,#0f4358,#081f38 68%);
+  width: min(96vw,450px); border: 1px solid #81d5d977; border-radius: 22px;
+  font: 600 14px/1.5 var(--font-body); max-height: 92dvh; overflow:hidden;
+}
+.reef-harbour[open] { display:flex; flex-direction:column; height:min(86dvh,780px); }
+.reef-harbour::backdrop { background:#031329bd; }
+.reef-harbour > header { display:flex; align-items:center; justify-content:space-between; padding:14px 16px 8px; }
+.reef-harbour h2,.reef-harbour h3 { margin:0; font-family:var(--font-display); }
+.reef-harbour h2 { font-size:25px; }
+.reef-harbour > nav { display:grid; grid-template-columns:repeat(4,1fr); padding:0 8px 8px; }
+.reef-harbour :is(header,nav,article) button {
+  border-radius:12px; padding:6px 9px; margin:2px; font:700 13px var(--font-body);
+  background:#18546d; border:1px solid #98e1f540; min-height:44px; color:white; cursor:pointer;
+}
+.reef-harbour > nav button { padding-inline:2px; }
+.reef-harbour > nav button[aria-pressed=true],.reef-harbour article button:first-of-type { background:#76ead7; color:#062b40; }
+.reef-harbour button:disabled { opacity:.58; cursor:default; }
+.reef-harbour button:focus-visible { outline:2px solid #ffda86; }
+.harbour-body { overflow:auto; overscroll-behavior:contain; padding:4px 12px 20px; touch-action:pan-y; }
+.harbour-body > article { border-radius:16px; padding:14px; margin-bottom:10px; background:#06283dd9; border:1px solid #89ced633; }
+.harbour-body > article h3 { font-size:17px; color:#ffdf98; }
+.harbour-body > article p { margin:7px 0 10px; }
+.harbour-body > article progress { width:100%; accent-color:#6ee1cb; }
+.harbour-body blockquote { margin:10px 0; border-left:2px solid #73ddd1; color:#bbe1f4; padding-left:10px; }

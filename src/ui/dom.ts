@@ -54,6 +54,7 @@ import {
   getSupplyProjection,
   getEndlessLockReason,
   getDerbyProgress,
+  hasActiveCup,
   getEndlessBreakdown,
   getSupplyPurchaseBlock,
   groupLuresByReadiness
@@ -2361,7 +2362,8 @@ export class GameUI {
     const status = derby.active
       ? `Cast ${derby.castsUsed}/${DERBY_CASTS} complete - Score ${derby.score}`
       : !derby.castsUsed
-        ? `Enter the Derby to lock in ${DERBY_CASTS} casts this week.`
+        ? hasActiveCup(save) ? 'Finish or withdraw from the Harbour Cup in Games first.'
+          : `Enter the Derby to lock in ${DERBY_CASTS} casts this week.`
         : tier
           ? `Reward: ${tier.rewardText}${derby.rewarded ? '<br>Reward claimed.' : ''}`
           : 'Try again next week.';
@@ -2383,7 +2385,9 @@ export class GameUI {
       Endless runs don't use Derby casts.
       ${progressHtml}
       <div class="rank-note">${confirmingDerby ? `Enter this week's Derby? ${DERBY_CASTS} casts, one attempt per week.` : status}</div>`);
-    if (!derby.active && !derby.castsUsed) {
+    if (!derby.active && !derby.castsUsed && hasActiveCup(save)) {
+      this.action(race, 'Finish Cup first', () => {}, true);
+    } else if (!derby.active && !derby.castsUsed) {
       this.action(race, confirmingDerby ? 'Sure? Enter Derby' : 'Enter', () => {
         if (!confirmingDerby) {
           this.confirmAction = { action: 'derby', uid: '' };
