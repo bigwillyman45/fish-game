@@ -74,6 +74,11 @@ const HAZARD_SPEED_RAMP_MIN = 0.72;
 const HAZARD_SPEED_RAMP_MAX = 1.0;
 const HAZARD_SPEED_RAMP_FULL_METERS = 300;
 
+/** Seconds of holding during the casting phase to reach a full charge. */
+const CAST_MAX_HOLD_SEC = 1.0;
+/** World px of extra starting depth a fully charged cast skips through. */
+const CAST_START_DEPTH_PX = 36;
+
 /** Patrol speed multiplier for a moving hazard at the given depth (m). Exported for tests. */
 export function getHazardPatrolSpeedMult(depthMeters: number): number {
   const t = Math.max(0, Math.min(1, depthMeters / HAZARD_SPEED_RAMP_FULL_METERS));
@@ -300,6 +305,12 @@ export class DiveScene {
 
   private pointerActive = false;
   private keys = new Set<string>();
+  /** True while the player holds the screen (or Space) during the casting phase to charge a deeper cast. */
+  private castHoldActive = false;
+  /** Seconds the cast has been charged this cast. */
+  private castHoldSec = 0;
+  /** 0..1 charge level used for the deeper-cast start depth and entry arc. */
+  private castChargeRatio = 0;
 
   private fish: DiveFish[] = [];
   private attached: AttachedFish[] = [];
@@ -369,6 +380,9 @@ export class DiveScene {
     this.finished = false;
     this.pointerActive = false;
     this.keys.clear();
+    this.castHoldActive = false;
+    this.castHoldSec = 0;
+    this.castChargeRatio = 0;
 
     const zone = ZONE_MAP[zoneId];
     this.modifiers = modifiers;
@@ -592,6 +606,7 @@ export class DiveScene {
 
   handlePointerDown(x: number): void {
     this.pointerActive = true;
+    if (this.phase === 'casting') this.castHoldActive = true;
     this.targetX = Math.min(this.width - 30, Math.max(30, x));
   }
 
@@ -602,6 +617,7 @@ export class DiveScene {
 
   handlePointerUp(): void {
     this.pointerActive = false;
+    this.castHoldActive = false;
   }
 
   handleKeyDown(key: string): void {
@@ -610,14 +626,20 @@ export class DiveScene {
     this.keys.add(lower);
     if (!isFresh) return;
     if (key === ' ') {
-      this.triggerTug();
+      if (this.phase === 'casting') {
+        this.castHoldActive = true;
+      } else {
+        this.triggerTug();
+      }
     } else if (lower === 'e' || lower === 'q') {
       this.triggerSteady();
     }
   }
 
   handleKeyUp(key: string): void {
-    this.keys.delete(key.toLowerCase());
+    const lower = key.toLowerCase();
+    this.keys.delete(lower);
+    if (lower === ' ') this.castHoldActive = false;
   }
 
   private pickSpeciesForDepth(
@@ -1210,12 +1232,22 @@ export class DiveScene {
     // Phase state machine
     if (this.phase === 'casting') {
       this.phaseTimer -= dt;
+      if (this.castHoldActive) this.castHoldSec += dt;
+      this.castChargeRatio = Math.min(1, this.castHoldSec / CAST_MAX_HOLD_SEC);
       const t = 1 - Math.max(0, this.phaseTimer / 0.48);
-      this.hookY = -60 + Math.pow(t, 1.55) * 78;
+      // A held cast slings the hook deeper: the splash point starts below the
+      // surface line and the entry arc is steeper, so a perfect hold skips the
+      // slow top of the sink. Release before the meter fills for a shorter hop.
+      const startDepth = this.castChargeRatio * CAST_START_DEPTH_PX;
+      this.hookY = -60 + startDepth + Math.pow(t, 1.55 - this.castChargeRatio * 0.55) * (78 - startDepth);
       this.cameraY = -SURFACE_SCREEN_Y;
       if (this.phaseTimer <= 0) {
         this.phase = 'descending';
         this.spawnSplash(this.hookX, 0, 12);
+        if (this.castChargeRatio > 0.15) {
+          this.spawnText(this.hookX, this.hookY - 24, this.castChargeRatio > 0.9 ? 'DEEP CAST!' : 'CAST!', '#9ff4ff');
+        }
+        this.castHoldActive = false;
       }
       return;
     }
