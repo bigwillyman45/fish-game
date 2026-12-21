@@ -74,3 +74,77 @@ Focus: bring dynamic ocean rhythms to both the aquarium and dive scenes, expand 
 - **Interactive Harbor Museum Gallery Room**: Visual gallery view displaying donated specimens and trophies on plinths, extending Museum Fame milestones up to `10,000` fame with exclusive curator decor and dyes.
 - **Weekly Endless Mutators & Local Personal Bests**: Deterministic weekly Endless rulesets (e.g., *Swift Currents*, *Double Pools*, *No Shields / 2× Pearls*) with per-mutator personal best tracking.
 - **Procedural Cozy Underwater Soundscape & Music Shell Jukebox**: Soft Web Audio ambient ocean beds (gentle currents, distant chimes) toggleable independently of SFX, plus selectable melodies triggered by the *Music Shell* decor.
+
+---
+
+## Proposed release order after Drop 7
+
+These are plans, not shipped features. The numbers below are starting points for playtesting. The [idea backlog](idea-backlog.md) tracks the original nine ideas. Finish the Drop 7 narrow-screen playtest before changing the Cast and Hatchery screens.
+
+## Drop 8 | Aim and cast
+
+**First playable slice.** Keep the existing tap for a quick, centred cast. Hold to fill a visible power meter, drag sideways to aim along a projected arc, then release to launch. A short swipe chooses a lane without requiring a full charge. Offer left/right and Space controls plus an optional automatic cast.
+
+1. Separate aiming from the entry animation. The current 0.48-second animation ends before the one-second charge can fill. At the end of the arc the current depth formula also cancels its charge term. Give a full hold a measurable head start within the protected surface area. Keep zone depth and line limits unchanged.
+2. Preview the landing point and charge with a moving marker and text. Clamp the landing point inside the water. Cancel a gesture cleanly on pointer loss and ignore extra fingers. Hand control back to steering and Tug after launch.
+3. Add optional haptics for full charge and a landed catch, with visual equivalents. Add an in-game inbox for rare catches, completed quests and ready eggs. Group repeats. Leave device notifications off unless explicitly enabled and supported.
+
+**Release checks.** Compare tap, half and full charge at 30 and 60 fps. Verify increasing entry depths, both edge lanes, keyboard parity and no stuck meter. One launch spends one cast. Cancellation, reload and interruption cannot duplicate charges or rewards. Test vibration unavailable and notifications denied.
+
+## Drop 9 | The living tide
+
+**Player loop.** See the tide at the dock, choose a zone with a favourable current, and return at another stage to find a different shoal. Start with Shallow Reef and Kelp Forest before extending to all regular zones.
+
+- Derive low, rising, high and falling stages from a repeating six-hour cycle. Show time to the next stage and the next favourable window in the Field Guide.
+- Open temporary side pools at high water and expose caches at low water. Adjust selected species weights without removing the normal population. Keep permanent zone unlocks, weekly festivals and Endless rules independent.
+
+**Release checks.** With a controlled clock, test each boundary, a reload, a clock rollback and a festival overlap. Freeze the tide at launch. Every required species remains obtainable outside its bonus window.
+
+## Drop 10 | Reef gardens
+
+**Player loop.** Grow a plant in each tank wing, observe fish gathering around it and tend the tank for small bonuses. Reuse water clarity, feeding, cleaner roles and existing companions.
+
+- Add three plant stages, visible debris and one-tap cleanup. Explain the cause of low clarity and which resident can help.
+- Give compatible fish short schooling and shelter behaviours. Award a capped growth bonus for good care. Avoid permanent losses or compounding penalties while away.
+
+**Release checks.** Compare active and inactive wings over the same elapsed time. Verify plant progress survives moving fish and reloading. Cap offline growth and make repeated cleanup reward-free.
+
+## Drop 11 | Harbour stories and lore codex
+
+**Player loop.** Meet a dock naturalist, a hatchery keeper and a curator. Each gets a three-quest story with a journal entry and a cosmetic at the end.
+
+- Begin with the naturalist asking for a tide observation, a catch and a reef garden visit. Use existing discoveries for collection objectives. Show the next task and its location in the journal.
+- Link lore pages to species, places and Museum exhibits. Keep undiscovered endings hidden. Keep stories independent of daily resets and avoid requiring rare catches in a single time window.
+
+**Release checks.** Resume each quest after reload, recognise prior discoveries and grant rewards once. Confirm a missed tide or a weekly reset cannot strand a quest.
+
+## Drop 12 | Reef races
+
+**Player loop.** Choose an owned fish, practise against local rivals and enter a short three-lane race. Steer between current gates and time a limited burst. Offer automatic steering.
+
+- Start with one course and seeded opponents. Normalise speed across species and sizes. Let each fish keep its appearance. Save personal bests per course and assist mode.
+- Award ribbons and a capped first-win bonus. Races use no bait or Derby casts and never remove the selected fish from its wing.
+
+**Release checks.** Replay a fixed input sequence at different frame rates. Check touch and keyboard controls, pause, withdrawal, ties and duplicate finish events. A starter fish must be competitive.
+
+## Drop 13 | Harbour Cup
+
+**Player loop.** Enter an eight-angler local fishing bracket against seven seeded rivals. Play three rounds of three casts each to win the cup. Preview scoring and the tiebreak before entry.
+
+- Reuse the race seed and result handling. Score kept catches by rarity and size. Use deepest successful cast for ties, then a single sudden-death cast for each angler until the tie breaks. Give both sides matching conditions.
+- Save after each cast and allow practice after elimination. Keep the ten-cast Pearl Derby, Endless records and Cup attempt counters separate. Award a display trophy and seasonal title.
+
+**Release checks.** Resume mid-round, handle a snapped line and test a weekly rollover with an unfinished bracket. Verify identical rival scores after reload and exactly one trophy per winning entry.
+
+## Drop 14 | Celestial legacy
+
+**Player loop.** At 525 Angler Skill, choose a legacy challenge spanning exploration, care or competition. Complete it to earn a permanent crest, a themed relic and a profile display slot.
+
+- Start with optional, repeatable mastery tracks. Reset only the selected track's challenge progress after a clear preview. Preserve fish, family history, purchases, unlocks, collections, records and skill.
+- Let players preview the next crest and switch tracks without losing progress. Keep prestige cosmetic so competitive results remain comparable.
+
+**Release checks.** Compare saves before and after enrolment, cancellation and completion. Test old profiles at 450 and 525 skill, interrupted saves and repeated claims. Defer any full career reset to a separate decision.
+
+## Verification for every drop
+
+Keep new save fields optional and validate them during migration. Test old saves and fresh profiles, run the existing TypeScript and game suites, rebuild the production bundle and playtest the affected screens at narrow phone widths. Check keyboard access, offline behaviour and reduced motion where applicable.
