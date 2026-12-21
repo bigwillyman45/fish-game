@@ -477,7 +477,7 @@ export function purchaseAccessory(save: SaveState, id: AccessoryId, fish?: FishI
 
 /** Minimum Angler rank (Expert) to enter the Endless Deep Dive. */
 export const ENDLESS_REQUIRED_RANK = 2;
-export const ENDLESS_LINE_METERS = 420;
+export { ENDLESS_LINE_METERS } from './data/catalog';
 
 /** Endless uses the Deep Trench, so it also requires the Trench's skill and unlock gates. */
 export function canStartEndless(save: Pick<SaveState, 'skillRank' | 'unlockedZones' | 'anglerSkill'>): boolean {
@@ -790,9 +790,9 @@ export function applySupplyPurchase(save: SaveState, def: SupplyDef, fill = fals
 }
 
 /**
- * Longest line the player can actually pay out right now: gear line depth plus every
+ * Line capacity before applying a zone cap: gear line depth plus every
  * per-cast depth bonus (crafted tackle, weather, lure, tank synergies) — identical to the
- * max line DiveScene derives at cast time.
+ * capacity DiveScene derives at cast time.
  */
 export function getEffectiveLineDepth(save: SaveState, date: Date = new Date()): number {
   return getMaxLineDepth(save.upgrades.line) + (buildDiveModifiers(save, date).depthBonusMeters ?? 0);

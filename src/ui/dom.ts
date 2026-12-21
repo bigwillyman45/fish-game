@@ -19,6 +19,7 @@ import {
   UPGRADES,
   ZONES,
   ZONE_MAP,
+  getCastReach,
   getHookCapacity,
   getIronLeaderCharges,
   getMaxStamina,
@@ -1789,14 +1790,14 @@ export class GameUI {
   }
 
   /** Collapsed-by-default "Next cast" breakdown: where line depth, pearl multiplier, luck and pools come from. */
-  private buildNextCastBreakdown(save: SaveState): HTMLElement {
-    const groups = getNextCastBreakdown(save);
+  private buildNextCastBreakdown(save: SaveState, castDate: Date): HTMLElement {
+    const groups = getNextCastBreakdown(save, castDate);
     const details = document.createElement('details');
     details.className = 'next-cast';
     details.open = this.nextCastOpen;
     const line = groups.find((g) => g.id === 'line');
     const pearls = groups.find((g) => g.id === 'pearls');
-    const headline = [line ? `${line.total}m line` : '', pearls ? `x${Math.round(pearls.total * 100) / 100} pearls` : '']
+    const headline = [line ? `${line.total}m capacity` : '', pearls ? `x${Math.round(pearls.total * 100) / 100} pearls` : '']
       .filter(Boolean)
       .join(' · ');
     const sum = document.createElement('summary');
@@ -1816,7 +1817,8 @@ export class GameUI {
 
   private fillDiveSelect(panel: HTMLElement, save: SaveState, hud: HudSnapshot): void {
     // Match the max line DiveScene will actually pay out (gear + craft/weather/lure/tank bonuses).
-    const currentLine = getEffectiveLineDepth(save);
+    const castDate = new Date();
+    const currentLine = getEffectiveLineDepth(save, castDate);
     const maxStamina = getMaxStamina(save.upgrades.stamina);
     panel.appendChild(
       this.makeHeader(
@@ -1839,7 +1841,7 @@ export class GameUI {
     strip.innerHTML = `
       <span class="load-chip${noBait ? ' res-empty' : ''}" title="Bait worms">🪱 ${save.bait}</span>
       <span class="load-chip${noStamina ? ' res-empty' : ''}" title="Stamina">⚡ ${save.stamina}/${maxStamina}</span>
-      <span class="load-chip" title="Reel line length">📏 ${currentLine}m</span>
+      <span class="load-chip" title="Line capacity before zone limits">📏 ${currentLine}m</span>
       <span class="load-chip" title="Hook capacity">🪝 ${getHookCapacity(save.upgrades.hook)}</span>
       ${ownedLures.length > 0
         ? `<label class="lure-pick" title="Lure for the next cast"><span aria-hidden="true">🎣</span>
@@ -1882,7 +1884,7 @@ export class GameUI {
       }
     }
 
-    body.appendChild(this.buildNextCastBreakdown(save));
+    body.appendChild(this.buildNextCastBreakdown(save, castDate));
 
     // Out of bait / stamina help
     if (noBait || noStamina) {
@@ -1909,7 +1911,8 @@ export class GameUI {
       const zSpecies = getZoneSpecies(z.id);
       const foundInZone = zSpecies.filter((s) => !!save.discoveries[s.id]).length;
       const canUnlock = !skillLocked && discoveredCount >= z.requiredSpecies && save.pearls >= z.unlockCost;
-      const shortLine = currentLine < z.minLineDepth;
+      const reach = getCastReach(z.id, currentLine);
+      const shortLine = reach < z.minLineDepth;
 
       const card = document.createElement('div');
       card.className = `zone-card${skillLocked || !unlocked ? ' zone-locked' : ''}`;
@@ -1924,7 +1927,7 @@ export class GameUI {
           </div>
           <div class="card-desc" style="color:rgba(240,253,255,0.86)">${z.subtitle}</div>
           <div class="zone-meta">
-            <span>${z.depthLabel}</span>
+            <span>${reach === z.maxDepthMeters ? `Full depth ${reach}m` : `Reach ${reach}m of ${z.maxDepthMeters}m`}</span>
             <span>·</span>
             <span>${foundInZone}/${zSpecies.length} found</span>
             <span>·</span>

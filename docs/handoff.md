@@ -74,5 +74,5 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 - Resolved: O-5 (Endless never uses Derby casts; Endless updraft is speed-only) and O-8 (open sheets key a coarse pearl-affordability tier, not raw pearls).
 - Cursed pools now require room for their hazards below the grace area and within line reach. The starter 14 m line rolls other pools. Hazards spawn on separate sides when both fit.
 - The Derby card shows final standings after completion. Endless hauls explain scoring and show mutator records.
-- Open playtest item: the Next cast chip shows the uncapped gear line.
+- Next cast shows capacity with bonuses. Each zone card shows starting reach against its floor using the same calculation as the dive. Endless has a fixed line.
 - New contracts: hazards never spawn above `HAZARD_GRACE_METERS` (12 m) and at most one eel/barracuda per 9 m window; mutator effects apply to Endless only via `DiveModifiers.mutator`; `ambienceOn`, `musicShellTrack`, `endlessMutatorBests` are optional save fields sanitized in `migrateSave`; `oceanBreezeUntil` is clamped to now + 5 min on load; sheets must not be keyed on raw pearls (`getSheetPearlKey`).

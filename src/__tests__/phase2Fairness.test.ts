@@ -5,7 +5,7 @@ vi.mock('../audio', () => ({
 }));
 
 import { SPECIES, SUPPLIES, SUPPLY_MAP, MAX_BAIT_STOCK, getMaxLineDepth, getMaxStamina } from '../data/catalog';
-import { ZONES } from '../data/catalog';
+import { ENDLESS_LINE_METERS, getCastReach, ZONES } from '../data/catalog';
 import { getSpeciesTankRole } from '../data/fishRoles';
 import { buildDiveModifiers } from '../data/fishing';
 import {
@@ -450,6 +450,25 @@ function loadedSave(): SaveState {
 }
 
 describe('Next cast modifier breakdown', () => {
+  it('matches the starting dive limit for short, boosted, capped and Endless casts', () => {
+    const save = freshSave();
+    for (const zone of ZONES) {
+      for (const level of [0, 11]) {
+        save.upgrades.line = level;
+        for (const endless of [false, true]) {
+          if (endless && zone.id !== 'trench') continue;
+          const capacity = getMaxLineDepth(level) + 6;
+          const expected = endless ? ENDLESS_LINE_METERS : Math.min(capacity, zone.maxDepthMeters);
+          const scene = new DiveScene(() => undefined);
+          scene.resize(390, 844);
+          scene.start(zone.id, save, { ...DEFAULT_DIVE_MODIFIERS, depthBonusMeters: 6, endless });
+          expect(getCastReach(zone.id, capacity, endless)).toBe(expected);
+          expect((scene as unknown as { maxLineDepth: number }).maxLineDepth).toBe(expected);
+        }
+      }
+    }
+  });
+
   const dates = Array.from({ length: 60 }, (_, i) => new Date(Date.UTC(2026, 0, 1 + i * 6, 12)));
 
   it('line items add back to getEffectiveLineDepth and the real depth bonus', () => {

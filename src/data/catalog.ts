@@ -1701,6 +1701,13 @@ export function getUpgradeCost(id: UpgradeId, currentLevel: number): number {
   return Math.round(def.baseCost * Math.pow(def.costGrowth, currentLevel));
 }
 
+export const ENDLESS_LINE_METERS = 420;
+
+/** Starting reach before any mid-dive updrafts. */
+export function getCastReach(zoneId: ZoneId, capacity: number, endless = false): number {
+  return endless ? ENDLESS_LINE_METERS : Math.min(ZONE_MAP[zoneId].maxDepthMeters, capacity);
+}
+
 export function getMaxLineDepth(lineLevel: number): number {
   const idx = Math.max(0, Math.min(LINE_DEPTH_TABLE.length - 1, lineLevel));
   return LINE_DEPTH_TABLE[idx];

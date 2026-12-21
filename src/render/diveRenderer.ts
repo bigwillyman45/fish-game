@@ -13,6 +13,8 @@ import {
   ZONE_MAP,
   getHookCapacity,
   getIronLeaderCharges,
+  ENDLESS_LINE_METERS,
+  getCastReach,
   getMaxLineDepth,
   getPlayerLevelPearlBonus,
   getSteerMult,
@@ -244,7 +246,6 @@ export interface DiveStartOptions {
   weatherId?: WeatherId;
 }
 
-const ENDLESS_LINE_METERS = 420;
 const BOSS_HOLD_Y = 3.5 * PX_PER_METER; // The leviathan keeps the hook below this until the fight resolves.
 const BOSS_REEL_SLOW = 0.42;
 
@@ -403,9 +404,8 @@ export class DiveScene {
     if (this.mutatorFx && this.mutatorFx.pearlMult !== 1) {
       this.modifiers = { ...modifiers, pearlMult: modifiers.pearlMult * this.mutatorFx.pearlMult };
     }
-    this.maxLineDepth = this.endless
-      ? ENDLESS_LINE_METERS
-      : Math.min(zone.maxDepthMeters, getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters);
+    const capacity = getMaxLineDepth(save.upgrades.line) + modifiers.depthBonusMeters;
+    this.maxLineDepth = getCastReach(zoneId, capacity, this.endless);
     this.columnPx = Math.max(zone.maxDepthMeters, this.endless ? ENDLESS_LINE_METERS : 0) * PX_PER_METER;
     this.maxLinePx = this.maxLineDepth * PX_PER_METER;
     this.hookCapacity = getHookCapacity(save.upgrades.hook);
