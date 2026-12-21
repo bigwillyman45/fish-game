@@ -493,16 +493,20 @@ export function getEndlessLockReason(save: Pick<SaveState, 'skillRank' | 'unlock
 }
 
 /** Endless score: depth plus kept loot (loot is lost when the line snaps). */
-export function getEndlessScore(result: DiveResult): number {
+export function getEndlessBreakdown(result: DiveResult) {
   const loot = result.snapped
     ? 0
     : Math.max(0, result.pearlsCollected) +
       Math.max(0, result.bonusPearls) +
       20 * result.catches.length +
       10 * (result.junkCatches?.length ?? 0);
-  const base = Math.max(0, result.maxDepth) + loot;
+  const depth = Math.max(0, result.maxDepth);
   const mult = result.mutatorId ? (MUTATOR_MAP[result.mutatorId]?.effects.scoreMult ?? 1) : 1;
-  return Math.round(base * mult);
+  return { depth, loot, mult, score: Math.round((depth + loot) * mult) };
+}
+
+export function getEndlessScore(result: DiveResult): number {
+  return getEndlessBreakdown(result).score;
 }
 
 /** Scores an endless result, stores it on the result and updates the best. Returns whether it is a new record. */
@@ -525,6 +529,7 @@ export function applyEndlessResult(
       newMutatorRecord = true;
     }
   }
+  result.endlessNewMutatorRecord = newMutatorRecord;
   // Mutator fields are only present for mutator runs, so plain runs keep the original shape.
   return mutatorId ? { score, newRecord, mutatorId, newMutatorRecord } : { score, newRecord };
 }

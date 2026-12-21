@@ -349,6 +349,7 @@ export interface DiveResult {
   endlessScore?: number;
   /** Set by the game when this endless score beat the previous best. */
   endlessNewRecord?: boolean;
+  endlessNewMutatorRecord?: boolean;
   /** Weekly mutator that was active for this Endless run. */
   mutatorId?: MutatorId;
   /** Number of interactive dive pools triggered during this dive. */

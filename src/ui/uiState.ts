@@ -26,9 +26,14 @@ import { MUSEUM_MILESTONES, canClaimMuseumMilestone } from '../data/ocean';
 import { canClaimReefGoal, getActiveReefGoal } from '../data/milestones';
 import { COMPANIONS } from '../data/companions';
 import { TANKS, TANK_MAP, getAllTankFish } from '../data/tanks';
-import { getSupplyPurchaseBlock } from '../gameLogic';
+import { getSupplyPurchaseBlock, type DerbyProgress } from '../gameLogic';
 import { isFishOnExpedition } from '../data/expeditions';
 import type { ActiveSheet, DivePhase, ExpeditionRouteId, HudSnapshot, LureId, OrderSlot, SaveState, ShopTab } from '../types';
+
+export function derbyProgressLabel(progress: DerbyProgress, active: boolean): string {
+  if (!active) return `Final score ${progress.score} · ${progress.reached?.name ?? 'No medal'}`;
+  return progress.next ? `${progress.remaining} ${progress.remaining === 1 ? 'pt' : 'pts'} to ${progress.next.name}` : 'Gold reached!';
+}
 
 // ---------------------------------------------------------------------------
 // Tab types

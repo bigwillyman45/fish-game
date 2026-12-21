@@ -12,7 +12,7 @@ import {
   getWeekMutator,
   isMutatorId
 } from '../data/mutators';
-import { applyEndlessResult, getEndlessScore } from '../gameLogic';
+import { applyEndlessResult, getEndlessBreakdown, getEndlessScore } from '../gameLogic';
 import { DiveScene } from '../render/diveRenderer';
 import { createDefaultSave, migrateSave } from '../storage';
 import type { DiveModifiers, DiveResult, MutatorId } from '../types';
@@ -212,6 +212,23 @@ describe('mutator effects in the Endless dive', () => {
 describe('mutator scoring and personal bests', () => {
   const result = (mutatorId?: MutatorId, depth = 200): DiveResult =>
     makeResult({ zoneId: 'trench', endless: true, maxDepth: depth, mutatorId });
+
+  it('loses only loot points on a snap', () => {
+    const dive = { ...result('swift_currents'), pearlsCollected: 12, bonusPearls: 3 };
+    expect(getEndlessBreakdown(dive)).toEqual({ depth: 200, loot: 15, mult: 1.25, score: 269 });
+    expect(getEndlessBreakdown({ ...dive, snapped: true })).toEqual({ depth: 200, loot: 0, mult: 1.25, score: 250 });
+  });
+
+  it('keeps a mutator-only record on the haul and distinguishes ties', () => {
+    const save = freshSave();
+    save.endlessBest = 500;
+    const dive = result('calm_waters');
+    applyEndlessResult(save, dive);
+    expect(dive).toMatchObject({ endlessNewMutatorRecord: true, endlessNewRecord: false });
+    const tie = result('calm_waters');
+    applyEndlessResult(save, tie);
+    expect(tie.endlessNewMutatorRecord).toBe(false);
+  });
 
   it('applies the score multiplier from the payload', () => {
     expect(getEndlessScore(result())).toBe(200);

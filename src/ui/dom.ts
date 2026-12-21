@@ -52,6 +52,7 @@ import {
   getSupplyProjection,
   getEndlessLockReason,
   getDerbyProgress,
+  getEndlessBreakdown,
   getSupplyPurchaseBlock,
   groupLuresByReadiness
 } from '../gameLogic';
@@ -86,6 +87,7 @@ import {
 import {
   formatLureOptionLabel,
   getEndlessLureWarning,
+  derbyProgressLabel,
   getBossStatusText,
   getCompanionStateLabel,
   getCompanionToggleLabel,
@@ -2057,12 +2059,16 @@ export class GameUI {
       );
     }
     if (result.endless) {
+      const { depth, loot, mult, score } = getEndlessBreakdown(result);
+      const mode = result.mutatorId && MUTATOR_MAP[result.mutatorId];
+      const best = mode ? save.endlessMutatorBests?.[mode.id] ?? 0 : 0;
+      const breakdown = result.snapped ? `${depth} depth only` : `${depth} depth + ${loot} loot`;
       lines.push(
-        `<div class="endless-score">Endless score <strong>${result.endlessScore ?? 0}</strong> · Best ${save.endlessBest}${
-          result.mutatorId && MUTATOR_MAP[result.mutatorId] ? ` · ${escapeHtml(MUTATOR_MAP[result.mutatorId].name)}` : ''
-        }${
-          result.endlessNewRecord ? ' · New record!' : ''
-        }</div>`
+        `<div class="endless-score">
+          <strong>Endless score ${score}</strong> · ${result.endlessNewRecord ? 'New overall best!' : `Overall best ${save.endlessBest}`}
+          <div>${mult === 1 ? breakdown : `(${breakdown}) × ${mult}`}</div>
+          ${mode ? `<div>${escapeHtml(mode.name)} · ${result.endlessNewMutatorRecord ? 'New best!' : `Best ${best}`}</div>` : ''}
+        </div>`
       );
     }
     if ((result.junkCatches?.length ?? 0) > 0) {
@@ -2352,21 +2358,18 @@ export class GameUI {
       : !derby.castsUsed
         ? `Enter the Derby to lock in ${DERBY_CASTS} casts this week.`
         : tier
-          ? `${tier.name} · Score ${derby.score}<br>Reward: ${tier.rewardText}${derby.rewarded ? '<br>Reward claimed.' : ''}`
-          : 'No medal this week - try again next week.';
+          ? `Reward: ${tier.rewardText}${derby.rewarded ? '<br>Reward claimed.' : ''}`
+          : 'Try again next week.';
     const confirmingDerby = this.confirmAction?.action === 'derby';
     const progress = getDerbyProgress(derby.score);
+    const progressLabel = derbyProgressLabel(progress, derby.active);
     const showProgress = derby.active || derby.castsUsed > 0;
     const progressHtml = showProgress
-      ? `<div class="derby-progress" role="img" aria-label="Derby score ${progress.score}, ${
-          progress.next ? `${progress.remaining} to ${progress.next.name}` : 'Gold reached'
-        }">
+      ? `<div class="derby-progress" role="img" aria-label="${derby.active ? `Derby score ${progress.score}, ` : ''}${progressLabel}">
           <div class="derby-bar"><div class="derby-bar-fill" style="width:${Math.round(progress.fillFraction * 100)}%"></div>${
             progress.ticks.map((t) => `<span class="derby-tick${progress.score >= DERBY_TIERS[t.tier - 1].threshold ? ' reached' : ''}" style="left:${Math.round(t.at * 100)}%" title="${t.name}"></span>`).join('')
           }</div>
-          <div class="derby-bar-note">${
-            progress.next ? `${progress.remaining} pts to ${progress.next.name}` : 'Gold reached!'
-          }</div>
+          <div class="derby-bar-note">${progressLabel}</div>
         </div>`
       : '';
     const race = this.entry(body, `Pearl Derby · Best ${derby.bestScore}`, `

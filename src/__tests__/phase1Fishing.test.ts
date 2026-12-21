@@ -21,6 +21,7 @@ import {
 } from '../ui/coaching';
 import { DiveScene } from '../render/diveRenderer';
 import { catchOf, freshSave, makeResult } from './helpers';
+import { derbyProgressLabel } from '../ui/uiState';
 import domSource from '../ui/dom.ts?raw';
 import gameSource from '../game.ts?raw';
 
@@ -179,4 +180,13 @@ describe('source contracts for cast-time messaging', () => {
     expect(domSource).toContain("action: 'derby'");
     expect(domSource).toContain('Enter this week\'s Derby?');
   });
+});
+
+it('only offers medal targets while the Derby is active', () => {
+  const [bronze, silver, gold] = DERBY_TIERS;
+  const progress = getDerbyProgress(silver.threshold - 1);
+  expect(derbyProgressLabel(progress, true)).toBe(`1 pt to ${silver.name}`);
+  expect(derbyProgressLabel(progress, false)).toBe(`Final score ${progress.score} · ${bronze.name}`);
+  expect(derbyProgressLabel(getDerbyProgress(0), false)).toBe('Final score 0 · No medal');
+  expect(derbyProgressLabel(getDerbyProgress(gold.threshold), false)).toContain(gold.name);
 });
