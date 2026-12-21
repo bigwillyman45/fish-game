@@ -67,7 +67,7 @@ Focus: bring dynamic ocean rhythms to both the aquarium and dive scenes, expand 
 
 ---
 
-## Drop 7 — Starlight Abyss, Selective Genetics & Endless Mastery *(Partially shipped: Endless mutators + personal bests, ambient soundscape and Music Shell jukebox; rest planned)*
+## Drop 7 — Starlight Abyss, Selective Genetics & Endless Mastery *(Implemented locally, pending visual playtest)*
 
 - **7th Zone (`Sunken Astral Reef`, `0m – 600m`)**: New `Celestial` skill rank (cap 525), `jelly` and `whale` silhouettes, 6 new astral species, named rare, and a dual-phase Leviathan fight featuring alternating lunge and pulse telegraphs.
 - **Selective Hatchery & Hybrids**: Choose exact parents instead of auto-picking, preview expected species & morph odds before spending food, track a lightweight Family Tree, and discover 3 cross-species *Prism Hybrids*.

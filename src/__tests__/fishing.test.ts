@@ -43,11 +43,11 @@ import { catchOf, freshSave, makeResult } from './helpers';
 
 describe('skill ranks', () => {
   it('exposes the ladder caps', () => {
-    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300, 375, 450]);
+    expect(SKILL_RANKS.map((r) => r.cap)).toEqual([75, 150, 225, 300, 375, 450, 525]);
     expect(getSkillCap(0)).toBe(75);
     expect(getSkillCap(4)).toBe(375);
     expect(getSkillCap(5)).toBe(450);
-    expect(getSkillCap(99)).toBe(450);
+    expect(getSkillCap(99)).toBe(525);
     expect(getRankForSkill(1)).toBe(0);
     expect(getRankForSkill(75)).toBe(0);
     expect(getRankForSkill(76)).toBe(1);
@@ -95,8 +95,8 @@ describe('getTrainSkillState', () => {
     expect(getTrainSkillState({ anglerSkill: 374, skillRank: 4, level: 60, pearls: 9999 }).canTrain).toBe(false);
     expect(getTrainSkillState({ anglerSkill: 375, skillRank: 4, level: 55, pearls: 3399 }).reason).toBe('Need 3400 pearls');
   });
-  it('has nothing to train at Grandmaster', () => {
-    const s = getTrainSkillState({ anglerSkill: 450, skillRank: 5, level: 60, pearls: 9999 });
+  it('has nothing to train at Celestial', () => {
+    const s = getTrainSkillState({ anglerSkill: 525, skillRank: 6, level: 60, pearls: 9999 });
     expect(s.next).toBeNull();
     expect(s.canTrain).toBe(false);
   });

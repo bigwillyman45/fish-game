@@ -2,7 +2,7 @@ import type { Egg, MorphId, Visitor } from './data/hatchery';
 import type { AccessoryId, DyeId } from './data/customization';
 import type { FestivalId, MoonPhaseId, WeatherId } from './data/ocean';
 
-export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral' | 'caldera';
+export type ZoneId = 'shallow' | 'kelp' | 'shipwreck' | 'trench' | 'cathedral' | 'caldera' | 'astral';
 
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'mythic';
 
@@ -24,7 +24,8 @@ export type FishShape =
   | 'nautilus'
   | 'eel'
   | 'lionfish'
-  | 'koi';
+  | 'koi'
+  | 'whale';
 
 export type TankRoleId = 'cleaner' | 'harvester' | 'beacon' | 'forager' | 'mentor' | 'guardian';
 
@@ -183,6 +184,7 @@ export interface FishInstance {
   nickname?: string;
   morph?: MorphId;
   lastBredAt?: number;
+  parents?: [string, string];
   dyeId?: DyeId;
   accessoryId?: AccessoryId;
   trait?: FishTrait;
@@ -227,8 +229,8 @@ export interface SaveState {
   lastSavedAt: number;
 
   // --- Angler progression (save version 4+) ---
-  anglerSkill: number; // 1..450
-  skillRank: number; // 0 Apprentice .. 5 Grandmaster
+  anglerSkill: number; // 1..525
+  skillRank: number; // 0 Apprentice .. 6 Celestial
   lures: Record<LureId, number>;
   selectedLure: LureId | null;
   ownedBobbers: BobberId[];

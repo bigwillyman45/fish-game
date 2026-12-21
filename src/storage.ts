@@ -318,6 +318,10 @@ function sanitizeFish(list: unknown, now: number, seen: Set<string>): FishInstan
       if (nick) fish.nickname = nick;
     }
     if (isMorph(raw.morph)) fish.morph = raw.morph;
+    if (Array.isArray(raw.parents) && raw.parents.length === 2 &&
+        raw.parents.every(v => typeof v === 'string' && v.length <= 100)) {
+      fish.parents = [raw.parents[0], raw.parents[1]];
+    }
     if (typeof raw.lastBredAt === 'number') fish.lastBredAt = num(raw.lastBredAt, 0, 0, now);
     if (isDyeId(raw.dyeId) && raw.dyeId !== 'natural') fish.dyeId = raw.dyeId;
     if (isAccessoryId(raw.accessoryId) && raw.accessoryId !== 'none') fish.accessoryId = raw.accessoryId;
@@ -512,6 +516,7 @@ function sanitizePendingCast(v: unknown, now: number): PendingCastSpend | null {
 
 /** Skill seeded from the highest unlocked zone (used when a save predates Angler Skill). */
 export function seedSkillFromZones(zones: ZoneId[]): number {
+  if (zones.includes('astral')) return 450;
   if (zones.includes('caldera')) return 375;
   if (zones.includes('cathedral')) return 300;
   if (zones.includes('trench')) return 226;
@@ -741,7 +746,10 @@ export function migrateSave(parsed: unknown, now: number = Date.now()): SaveStat
       isMorph(e.babyMorph) && typeof e.babySize === 'number' && Number.isFinite(e.babySize) &&
       typeof e.startedAt === 'number' && Number.isFinite(e.startedAt) && e.startedAt >= 0 &&
       typeof e.readyAt === 'number' && Number.isFinite(e.readyAt) && (e.readyAt === 0 || e.readyAt >= e.startedAt)) {
-    breeding = { parentA: e.parentA, parentB: e.parentB, babySpeciesId: e.babySpeciesId,
+    breeding = { parentNames: Array.isArray(e.parentNames) && e.parentNames.length === 2 &&
+      e.parentNames.every(v => typeof v === 'string' && v.length <= 100)
+        ? [e.parentNames[0], e.parentNames[1]] : undefined,
+      parentA: e.parentA, parentB: e.parentB, babySpeciesId: e.babySpeciesId,
       babyMorph: e.babyMorph, babySize: num(e.babySize, 1, .75, 1.3), startedAt: e.startedAt, readyAt: e.readyAt };
   }
   let pearls = Math.floor(num(p.pearls, defaults.pearls, 0));

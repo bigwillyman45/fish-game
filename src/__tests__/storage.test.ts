@@ -147,7 +147,7 @@ describe('migrateSave', () => {
     expect(s.level).toBe(60);
     expect(s.bait).toBe(0);
     expect(s.food).toBe(30);
-    expect(s.upgrades.line).toBeLessThanOrEqual(11);
+    expect(s.upgrades.line).toBeLessThanOrEqual(12);
     expect(s.upgrades.hook).toBe(0);
     expect(s.unlockedZones).toEqual(['shallow', 'kelp']);
     expect(s.ownedDecor).toEqual(['kelp_left']);

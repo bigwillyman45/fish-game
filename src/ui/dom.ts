@@ -7,6 +7,7 @@ import {
   fishNeedsReleaseConfirm,
   getBondInfo,
   DECOR_ITEMS,
+  PRISM_PAIRS,
   DECOR_MAP,
   GEAR_TIER_META,
   MAX_PLAYER_LEVEL,
@@ -58,7 +59,7 @@ import {
   groupLuresByReadiness
 } from '../gameLogic';
 import {
-  breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
+  breedingOdds, breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
 } from '../data/hatchery';
 import {
@@ -176,7 +177,7 @@ export interface UIActions {
   onClaimDerby: () => void;
   onClaimReefGoal: () => void;
   onEquipTitle: (id: string | null) => void;
-  onStartBreeding(): void;
+  onStartBreeding(pair: [string, string]): void;
   onHatchEgg(): void;
   onClaimVisitor(): void;
   onDonateFish: (uid: string) => void;
@@ -276,6 +277,7 @@ export class GameUI {
   private root: HTMLElement;
   private actions: UIActions;
   private nextCastOpen = false;
+  private selectedParents?: [string, string];
   private toastEl: HTMLElement | null = null;
   private toastTimer: number | null = null;
 
@@ -2563,6 +2565,32 @@ export class GameUI {
         ? `Next reward at ${nextM.fame} fame${meter(Math.min(save.museumFame, nextM.fame), nextM.fame)}`
         : 'All milestones claimed.'}
       <div class="rank-note">Donate fish from My Fish: you get 60% of the sell value in pearls and the full value as fame.</div>`);
+    this.section(body, 'Gallery');
+    const gallery = document.createElement('div');
+    gallery.className = 'museum-gallery';
+    const plaque = document.createElement('div');
+    plaque.className = 'rank-note';
+    const exhibits = [
+      ...Object.entries(save.museumDonated).filter(([id,n]) => n > 0 && SPECIES_MAP[id]).map(([id,n]) => ({
+        sp: SPECIES_MAP[id], name: SPECIES_MAP[id].name, detail: n + ' donated · ' + SPECIES_MAP[id].note
+      })),
+      ...LEVIATHANS.filter(l => save.trophies[l.trophyId] > 0).map(l => ({
+        sp: l.species, name: l.trophyName, detail: l.name + ' · ' + l.trophyDescription
+      }))
+    ];
+    plaque.setAttribute('aria-live', 'polite');
+    plaque.textContent = exhibits.length ? 'Select a display to read its plaque.' : 'Donate a fish or land a Leviathan to open your first display.';
+    for (const exhibit of exhibits) {
+      const plinth = document.createElement('button');
+      plinth.type = 'button';
+      plinth.innerHTML = `<img alt="" src="${getFishThumbnail(exhibit.sp, true)}"><span>${escapeHtml(exhibit.name)}</span>`;
+      plinth.onclick = () => {
+        for (const b of gallery.children) b.setAttribute('aria-pressed', String(b === plinth));
+        plaque.textContent = exhibit.name + ' · ' + exhibit.detail;
+      };
+      gallery.appendChild(plinth);
+    }
+    body.append(plaque, gallery);
     this.section(body, 'Milestones');
     for (const m of MUSEUM_MILESTONES) {
       const claimed = save.museumClaimed.includes(m.index);
@@ -2724,7 +2752,7 @@ export class GameUI {
         `${escapeHtml(zone.name)} · Trophy: ${escapeHtml(l.trophyName)}<br>${
           n > 0
             ? escapeHtml(l.trophyDescription)
-            : `Hint: it sometimes lurks in ${escapeHtml(zone.name)}. Dive past 65% of your line, then Tug during its lunges.`
+            : `Hint: it sometimes lurks in ${escapeHtml(zone.name)}. Dive past 65% of your line, then Tug during its ${l.zone === 'astral' ? 'lunges and pulses' : 'lunges'}.`
         }`,
         n === 0
       );
@@ -2796,6 +2824,7 @@ export class GameUI {
     this.section(body, 'Aquarium Decor');
     for (const d of DECOR_ITEMS) {
       const owned = save.ownedDecor.includes(d.id);
+      if (!owned && d.id === 'curator_lantern') continue;
       const active = save.activeDecor.includes(d.id);
       const levelLocked = !owned && save.level < d.requiredLevel;
       const card = document.createElement('div');
@@ -3201,6 +3230,7 @@ export class GameUI {
     dyeGrid.className = 'swatch-grid';
     for (const d of DYE_LIST) {
       const owned = save.ownedDyes.includes(d.id);
+      if (!owned && d.museumOnly) continue;
       dyeGrid.appendChild(
         this.makeSwatch({
           img: fishThumb(fish, sp, { dyeId: d.id, accessoryId: fish.accessoryId }),
@@ -3485,7 +3515,17 @@ export class GameUI {
         full || now < egg.readyAt);
       return;
     }
-    const count = eligibleParents(save, now).length;
+    const recipes = document.createElement('details');
+    recipes.innerHTML = '<summary>Prism hybrids · 20% chance per pairing</summary>';
+    for (const [a,b,id,name] of PRISM_PAIRS) {
+      const row = document.createElement('div');
+      row.textContent = SPECIES_MAP[a].name + ' + ' + SPECIES_MAP[b].name + ' → ' +
+        (save.morphsDiscovered[id]?.length ? name : 'Undiscovered');
+      recipes.appendChild(row);
+    }
+    body.appendChild(recipes);
+    const parents = eligibleParents(save, now);
+    const count = parents.length;
     const reason = full ? 'Tank full · make room' : count < 2 ? 'Need two eligible Companion+ fish'
       : save.food < BREED_FOOD_COST ? 'Need 2 food' : '';
     const scopeLabel =
@@ -3495,10 +3535,47 @@ export class GameUI {
     const card = this.entry(body, 'Hatchery',
       `${count} eligible${scopeLabel} · Companion or closer, hunger 60+, 8h between eggs.<br>${reason}`);
     card.classList.add('hatchery-card');
+    const pair: [string, string] = this.selectedParents?.every(uid => parents.some(f => f.uid === uid))
+      ? this.selectedParents : [parents[0]?.uid, parents[1]?.uid];
+    if (count >= 2) {
+      const preview = document.createElement('div');
+      preview.className = 'rank-note';
+      const picks = pair.map((uid, i) => {
+        const select = document.createElement('select');
+        select.className = 'lure-select';
+        select.setAttribute('aria-label', 'Parent ' + (i + 1));
+        parents.forEach((f, n) => select.add(new Option(
+          (n + 1) + '. ' + (f.nickname || SPECIES_MAP[f.speciesId].name) + ' / ' + morphDef(f.morph).name, f.uid)));
+        select.value = uid;
+        select.onchange = () => { pair[i] = select.value; this.selectedParents = pair; update(); };
+        card.appendChild(select);
+        return select;
+      });
+      const update = () => {
+        picks.forEach((pick, i) => Array.from(pick.options).forEach(o => o.disabled = o.value === pair[1 - i]));
+        const [a,b] = pair.map(uid => parents.find(f => f.uid === uid)!);
+        const odds = breedingOdds(a,b);
+        preview.textContent = Object.entries(odds.species).map(([id,p]) => SPECIES_MAP[id].name + ' ' + p + '%').join(' / ') +
+          ' · ' + MORPH_LIST.map((m,i) => m.name + ' ' + (100 * odds.weights[i] / odds.total).toFixed(1) + '%').join(' / ');
+      };
+      update();
+      card.appendChild(preview);
+    }
+    const children = save.tankFish.filter(f => f.parents);
+    if (children.length) {
+      const tree = document.createElement('details');
+      tree.innerHTML = '<summary>Family tree</summary>';
+      for (const f of children) {
+        const row = document.createElement('div');
+        row.textContent = (f.nickname || SPECIES_MAP[f.speciesId].name) + ' ← ' + f.parents!.join(' + ');
+        tree.appendChild(row);
+      }
+      card.appendChild(tree);
+    }
     const duration = breedingDuration(save) / 1000;
     const time = `${Math.floor(duration / 60)} min` + (duration % 60 ? ` ${duration % 60} s` : '');
     this.action(card, `Start Breeding (${BREED_FOOD_COST} food · ${time})`,
-      () => this.actions.onStartBreeding(), !!reason);
+      () => this.actions.onStartBreeding(pair), !!reason);
   }
 
   /** Short human summary of what a synergy grants. */

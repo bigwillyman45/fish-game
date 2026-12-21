@@ -172,7 +172,7 @@ export const GEAR_TIER_META: Record<GearTier, { label: string; color: string; bg
  * Gut-wrenching Level 1 -> heroic Level 60 line depth curve!
  * Start at a pathetic 14m frayed twine — can barely scratch the Shallow Reef!
  */
-export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280, 360, 450];
+export const LINE_DEPTH_TABLE = [14, 22, 32, 46, 64, 88, 118, 156, 210, 280, 360, 450, 600];
 
 export const ABILITIES: AbilityUnlock[] = [
   {
@@ -348,6 +348,14 @@ export const ZONES: ZoneDef[] = [
     hazardDensity: 0.94,
     pearlMultiplier: 8.2,
     badgeColor: '#ff7a45'
+  },
+  {
+    id: 'astral', name: 'Sunken Astral Reef', subtitle: 'Follow the jelly lights through the whale migration.',
+    depthLabel: '0m - 600m', minLineDepth: 450, requiredSkill: 450, startDepthMeters: 0,
+    maxDepthMeters: 600, unlockCost: 7500, requiredSpecies: 24, topColor: '#37428a',
+    midColor: '#22174b', deepColor: '#090822', wallColor: '#171135', wallHighlight: '#806bd4',
+    lightColor: 'rgba(135, 212, 255, 0.2)', hazardType: 'deep_mix', hazardDensity: 0.95,
+    pearlMultiplier: 10, badgeColor: '#b5a4ff'
   }
 ];
 
@@ -1283,13 +1291,73 @@ export const SPECIES: FishSpecies[] = [
     xpValue: 1450,
     fleeStrength: 0.96,
     note: 'A blazing serpent of living sunlight that coils through the deepest plumes.'
+  },
+  {
+    id: 'moonbell', name: 'Moonbell', zone: 'astral', rarity: 'common',
+    shape: 'jellyfish', pattern: 'biolum', bodyColor: '#76ddff', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#76ddff',
+    baseSize: 18, speed: 0.7, depthPref: [0.18, 0.82], diveDepthMin: 0,
+    pearlRate: 42, sellValue: 180, xpValue: 260, fleeStrength: 0.4,
+    note: 'It folds its bell like a small blue umbrella.'
+  },
+  {
+    id: 'comet_dart', name: 'Comet Dart', zone: 'astral', rarity: 'common',
+    shape: 'sleek', pattern: 'biolum', bodyColor: '#ff996e', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#ff996e',
+    baseSize: 15, speed: 1.65, depthPref: [0.18, 0.82], diveDepthMin: 0.1,
+    pearlRate: 47, sellValue: 195, xpValue: 290, fleeStrength: 0.5,
+    note: 'Its tail leaves a streak of copper light.'
+  },
+  {
+    id: 'eclipse_ray', name: 'Eclipse Ray', zone: 'astral', rarity: 'uncommon',
+    shape: 'ray', pattern: 'biolum', bodyColor: '#af89ff', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#af89ff',
+    baseSize: 26, speed: 1, depthPref: [0.18, 0.82], diveDepthMin: 0.22,
+    pearlRate: 68, sellValue: 350, xpValue: 440, fleeStrength: 0.6000000000000001,
+    note: 'It glides beneath the shadows of whales.'
+  },
+  {
+    id: 'halo_jelly', name: 'Halo Jelly', zone: 'astral', rarity: 'rare',
+    shape: 'jellyfish', pattern: 'biolum', bodyColor: '#ff90cf', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#ff90cf',
+    baseSize: 23, speed: 0.75, depthPref: [0.18, 0.82], diveDepthMin: 0.4,
+    pearlRate: 105, sellValue: 580, xpValue: 700, fleeStrength: 0.7,
+    note: 'Each ring marks a migration.'
+  },
+  {
+    id: 'nebula_koi', name: 'Nebula Koi', zone: 'astral', rarity: 'rare',
+    shape: 'koi', pattern: 'biolum', bodyColor: '#ffd388', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#ffd388',
+    baseSize: 25, speed: 1.2, depthPref: [0.18, 0.82], diveDepthMin: 0.55,
+    pearlRate: 145, sellValue: 790, xpValue: 980, fleeStrength: 0.8,
+    note: 'Its golden spots map a vanished sky.'
+  },
+  {
+    id: 'starfall_whale', name: 'Starfall Whale', zone: 'astral', rarity: 'mythic',
+    shape: 'whale', pattern: 'biolum', bodyColor: '#74f4de', bellyColor: '#e5faff',
+    finColor: '#6859be', patternColor: '#fff4bd', eyeColor: '#191735', glowColor: '#74f4de',
+    baseSize: 39, speed: 0.8, depthPref: [0.18, 0.82], diveDepthMin: 0.73,
+    pearlRate: 250, sellValue: 1600, xpValue: 1900, fleeStrength: 0.9,
+    note: 'It sings to the stars reflected on the seabed.'
   }
 ];
 
 // Named rares (RARE_SPECIES) are catchable and can live in the tank, but they are
 // not part of the 20-species Field Guide list.
+export const PRISM_PAIRS = [
+  ['tangerine_clown', 'lagoon_tang', 'prism_sunrise', 'Sunrise Prism', '#ff9673'],
+  ['peach_butterfly', 'cloud_puffer', 'prism_mist', 'Mist Prism', '#86e7ff'],
+  ['prism_betta', 'sunspot_koi', 'prism_aurora', 'Aurora Prism', '#b48aff']
+] as const;
+
+export const PRISM_SPECIES: FishSpecies[] = PRISM_PAIRS.map(([a, , id, name, bodyColor]) => ({
+  ...SPECIES.find(sp => sp.id === a)!, id, name, bodyColor, rarity: 'rare', pattern: 'biolum',
+  finColor: '#89ffe3', patternColor: '#fff2b4', glowColor: bodyColor,
+  note: 'A Prism hybrid born in the Hatchery.'
+}));
+
 export const SPECIES_MAP: Record<string, FishSpecies> = Object.fromEntries(
-  [...SPECIES, ...RARE_SPECIES, ...FESTIVAL_SPECIES].map((s) => [s.id, s])
+  [...SPECIES, ...RARE_SPECIES, ...FESTIVAL_SPECIES, ...PRISM_SPECIES].map((s) => [s.id, s])
 );
 
 export const SUPPLIES: SupplyDef[] = [
@@ -1502,6 +1570,12 @@ export const DECOR_ITEMS: DecorDef[] = [
     description: 'Tap for a tune. +5% pearls while placed.'
   },
   {
+    id: 'curator_lantern', name: 'Curator Lantern', kind: 'lantern_post', layer: 'mid',
+    cost: 1, defaultX: 0.72, scale: 1.17, primaryColor: '#7362c6', secondaryColor: '#b9fafa',
+    glowColor: '#88edff', pearlBonusPct: 16, requiredLevel: 1,
+    description: 'A museum beacon of violet glass (+16% pearls).'
+  },
+  {
     id: 'sunken_lantern',
     name: 'Harbor Lantern',
     kind: 'lantern_post',
@@ -1636,8 +1710,8 @@ export const UPGRADES: UpgradeDef[] = [
     maxLevel: LINE_DEPTH_TABLE.length - 1,
     baseCost: 30,
     costGrowth: 1.72,
-    tierNames: ['Frayed Twine', 'Cotton Line', 'Braided Hemp', 'Nylon Spool', 'Fluorocarbon', 'Steel Braid', 'Kevlar Cable', 'Titan Core', 'Abyssal Wire', 'Mythril Spool', 'Starforged Line', 'Leviathan Braid'],
-    requiredPlayerLevel: (next) => [1, 2, 5, 9, 14, 20, 27, 35, 44, 46, 50][Math.min(10, Math.max(0, next - 1))],
+    tierNames: ['Frayed Twine', 'Cotton Line', 'Braided Hemp', 'Nylon Spool', 'Fluorocarbon', 'Steel Braid', 'Kevlar Cable', 'Titan Core', 'Abyssal Wire', 'Mythril Spool', 'Starforged Line', 'Leviathan Braid', 'Orbit Filament'],
+    requiredPlayerLevel: (next) => [1, 2, 5, 9, 14, 20, 27, 35, 44, 46, 50, 60][Math.min(11, Math.max(0, next - 1))],
     valueLabel: (lvl) => `${getMaxLineDepth(lvl)}m`
   },
   {

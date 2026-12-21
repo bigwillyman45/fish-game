@@ -94,7 +94,7 @@ function addDiscoveries(save: SaveState, count: number): void {
 
 describe('specialist species catalog', () => {
   it('adds 8 specialist species without touching cathedral or caldera', () => {
-    expect(SPECIES).toHaveLength(40);
+    expect(SPECIES).toHaveLength(46);
     expect(getZoneSpecies('shallow')).toHaveLength(7);
     expect(getZoneSpecies('kelp')).toHaveLength(7);
     expect(getZoneSpecies('shipwreck')).toHaveLength(7);

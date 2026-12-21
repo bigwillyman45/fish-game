@@ -1,7 +1,7 @@
 import { morphDef } from './hatchery';
 import type { FishSpecies } from '../types';
 
-export type DyeId = 'natural' | 'sunset' | 'seafoam' | 'orchid' | 'gilded' | 'frost' | 'midnight' | 'ember' | 'abyssal' | 'sakura';
+export type DyeId = 'natural' | 'sunset' | 'seafoam' | 'orchid' | 'gilded' | 'frost' | 'midnight' | 'ember' | 'abyssal' | 'sakura' | 'opal' | 'eclipse';
 export type AccessoryId =
   | 'none'
   | 'pearl_chain'
@@ -22,6 +22,7 @@ export interface ColorTransform {
 
 export interface DyeDef extends ColorTransform {
   id: DyeId;
+  museumOnly?: boolean;
   name: string;
   cost: number;
 }
@@ -49,6 +50,8 @@ export const DYE_LIST: DyeDef[] = [
   { id: 'midnight', name: 'Midnight', cost: 60, hueShift: 160, satMult: 1.1, lightMult: 0.72 },
   { id: 'ember', name: 'Ember', cost: 55, hueShift: -22, satMult: 1.38, lightMult: 0.98 },
   { id: 'abyssal', name: 'Abyssal', cost: 65, hueShift: 215, satMult: 1.25, lightMult: 0.68 },
+  { id: 'opal', name: 'Curator Opal', museumOnly: true, cost: 0, hueShift: 98, satMult: 0.66, lightMult: 1.26 },
+  { id: 'eclipse', name: 'Curator Eclipse', museumOnly: true, cost: 0, hueShift: 266, satMult: 1.55, lightMult: 0.62 },
   { id: 'sakura', name: 'Sakura', cost: 50, hueShift: 315, satMult: 0.85, lightMult: 1.16 }
 ];
 

@@ -204,7 +204,7 @@ describe('Harbor Museum', () => {
     expect(s.museumDonated.tangerine_clown).toBe(1);
     expect(s.stats.fishDonated).toBe(1);
     expect(s.storedFish).toHaveLength(0);
-    expect(MUSEUM_MILESTONES).toHaveLength(5);
+    expect(MUSEUM_MILESTONES).toHaveLength(8);
   });
 });
 
@@ -242,7 +242,7 @@ describe('migrateSave Drop 3 fields', () => {
     const s = migrateSave({
       museumFame: -5,
       museumDonated: { tangerine_clown: 3, nope: 4, moon_jelly: 'x' },
-      museumClaimed: [1, 1, 2.5, 7, -1, '3', 4],
+      museumClaimed: [1, 1, 2.5, 8, -1, '3', 4],
       festivalCatches: { moon_jelly: 2, star_fry: -1, tangerine_clown: 5 },
       stats: { festivalCatches: 4, fullMoonDives: 2 }
     });

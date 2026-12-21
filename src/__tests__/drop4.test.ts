@@ -93,14 +93,14 @@ const orderKey = (o: Pick<OrderSlot, 'kind' | 'targetId'>): string => `${o.kind}
 
 describe('Grandmaster rank and Thermal Caldera', () => {
   it('adds Grandmaster at rank 5 with cap 450 and a caldera skill floor of 375', () => {
-    expect(MAX_ANGLER_SKILL).toBe(450);
+    expect(MAX_ANGLER_SKILL).toBe(525);
     expect(SKILL_RANKS[5]).toEqual({ rank: 5, name: 'Grandmaster', cap: 450, cost: 3400, requiredLevel: 55 });
     expect(ZONE_SKILL_FLOOR.caldera).toBe(375);
     expect(seedSkillFromZones(['shallow', 'caldera'])).toBe(375);
   });
 
   it('defines Thermal Caldera as the sixth zone', () => {
-    expect(ZONES.map((z) => z.id)).toEqual(['shallow', 'kelp', 'shipwreck', 'trench', 'cathedral', 'caldera']);
+    expect(ZONES.map((z) => z.id)).toEqual(['shallow', 'kelp', 'shipwreck', 'trench', 'cathedral', 'caldera', 'astral']);
     expect(ZONE_MAP.caldera).toMatchObject({
       id: 'caldera',
       requiredSkill: 375,
@@ -307,7 +307,7 @@ describe('Drop 4 content additions', () => {
   });
 
   it('adds ember/abyssal/sakura dyes and sunglasses/top_hat/halo accessories', () => {
-    expect(DYE_LIST).toHaveLength(10);
+    expect(DYE_LIST).toHaveLength(12);
     expect(ACCESSORY_LIST).toHaveLength(10);
     expect(getDyeDef('ember')).toMatchObject({ id: 'ember', name: 'Ember', cost: 55 });
     expect(getDyeDef('abyssal')).toMatchObject({ id: 'abyssal', name: 'Abyssal', cost: 65 });

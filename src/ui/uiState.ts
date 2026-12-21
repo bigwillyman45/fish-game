@@ -582,7 +582,7 @@ function getShopOptions(save: SaveState, section: ShopHintSection): ShopOption[]
     }
   } else if (section === 'tank') {
     for (const d of DECOR_ITEMS) {
-      if (!(save.ownedDecor ?? []).includes(d.id)) out.push({ name: d.name, cost: d.cost, ready: save.level >= d.requiredLevel });
+      if (d.id !== 'curator_lantern' && !(save.ownedDecor ?? []).includes(d.id)) out.push({ name: d.name, cost: d.cost, ready: save.level >= d.requiredLevel });
     }
     for (const c of COMPANIONS) {
       if (!(save.ownedCompanions ?? []).includes(c.id)) out.push({ name: c.name, cost: c.cost, ready: save.level >= c.requiredLevel });

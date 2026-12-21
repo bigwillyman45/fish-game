@@ -133,6 +133,12 @@ export const LEVIATHANS: LeviathanDef[] = [
     { pattern: 'gold_rim', bodyColor: '#240b18', bellyColor: '#66202e', finColor: '#b83c24', patternColor: '#ffbe4f', eyeColor: '#ffe985', glowColor: '#ff7d47' },
     205,
     'A blazing obsidian wyrm crowned in molten gold.'
+  ),
+  boss(
+    'astral', 'whale', 'The Sidereal Choir', 'Voice of the Abyss', 'orbit_crown', 'Orbit Crown',
+    'A halo of glass that hums in two voices.', 2300,
+    { pattern: 'biolum', bodyColor: '#46399f', bellyColor: '#beeaff', finColor: '#9b8aff', patternColor: '#ffe999', eyeColor: '#ffffff', glowColor: '#86dfff' },
+    210, 'Its call bends the water into expanding rings.'
   )
 ];
 
@@ -163,6 +169,10 @@ export const BOSS_CHANCE = 0.18;
 /** The leviathan awakens once the hook is past this fraction of the line. */
 export const BOSS_WAKE_FRACTION = 0.65;
 export const BOSS_ROUNDS = 3;
+
+export function isStarPulse(zone: ZoneId, round: number): boolean {
+  return zone === 'astral' && round % 2 === 1;
+}
 export const BOSS_STRIKES_TO_SUBDUE = 2;
 export const BOSS_TELEGRAPH_SEC = 1.5;
 export const BOSS_FIRST_GAP_SEC = 1.0;

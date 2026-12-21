@@ -71,10 +71,11 @@ export const SKILL_RANKS: SkillRankDef[] = [
   { rank: 2, name: 'Expert', cap: 225, cost: 350, requiredLevel: 18 },
   { rank: 3, name: 'Artisan', cap: 300, cost: 900, requiredLevel: 32 },
   { rank: 4, name: 'Master', cap: 375, cost: 1800, requiredLevel: 45 },
-  { rank: 5, name: 'Grandmaster', cap: 450, cost: 3400, requiredLevel: 55 }
+  { rank: 5, name: 'Grandmaster', cap: 450, cost: 3400, requiredLevel: 55 },
+  { rank: 6, name: 'Celestial', cap: 525, cost: 6000, requiredLevel: 60 }
 ];
 
-export const MAX_ANGLER_SKILL = 450;
+export const MAX_ANGLER_SKILL = 525;
 
 /** Minimum base Angler Skill required to cast in each zone. */
 export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
@@ -83,7 +84,8 @@ export const ZONE_SKILL_FLOOR: Record<ZoneId, number> = {
   shipwreck: 150,
   trench: 225,
   cathedral: 300,
-  caldera: 375
+  caldera: 375,
+  astral: 450
 };
 
 export const ROD_SKILL_BONUS: Record<string, number> = {
@@ -663,6 +665,13 @@ export const RARE_SPECIES: FishSpecies[] = [
     fleeStrength: 0.88,
     note: 'A crowned serpent said to conduct the coral choir. Few ever hear it sing twice.',
     namedRare: true
+  },
+  {
+    id: 'orbits_end', name: 'Orbit’s End', zone: 'astral', rarity: 'mythic', shape: 'whale',
+    pattern: 'biolum', bodyColor: '#292550', bellyColor: '#b8edff', finColor: '#9877ff',
+    patternColor: '#fff9a1', eyeColor: '#fff6da', glowColor: '#70cfff', baseSize: 78,
+    speed: 0.8, depthPref: [0.3, 0.9], diveDepthMin: 0.58, pearlRate: 340, sellValue: 7000,
+    xpValue: 5500, fleeStrength: 0.94, note: 'Its song returns a full tide before it arrives.', namedRare: true
   },
   {
     id: 'caldera_empress',

@@ -214,7 +214,9 @@ function measure(): ZoneStats[] {
   ];
   for (const [ti, t] of targets.entries()) {
     const samples: DiveSample[] = [];
-    for (let i = 0; i < DIVES_PER_ZONE; i++) samples.push(runBotDive(t.zone, t.endless, 1000 * (ti + 1) + i));
+    // Pin the original six-zone and Endless samples when adding new zones.
+    const seedGroup = t.endless ? 7 : ti < 6 ? ti + 1 : ti + 2;
+    for (let i = 0; i < DIVES_PER_ZONE; i++) samples.push(runBotDive(t.zone, t.endless, 1000 * seedGroup + i));
     const snaps = samples.filter((x) => x.snapped);
     rows.push({
       label: t.label,

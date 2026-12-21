@@ -84,6 +84,7 @@ export const TANK_ROLE_MAP: Record<TankRoleId, TankRoleDef> = Object.fromEntries
 
 /** Shape-based role fallback used whenever a species has no explicit `tankRole`. */
 const SHAPE_ROLE_FALLBACK: Record<FishShape, TankRoleId> = {
+  whale: 'guardian',
   turtle: 'cleaner',
   koi: 'cleaner',
   nautilus: 'harvester',

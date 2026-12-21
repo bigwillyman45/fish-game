@@ -91,7 +91,7 @@ describe('definitions', () => {
     expect(new Set(ACCESSORY_LIST.map((a) => a.id)).size).toBe(ACCESSORY_LIST.length);
     expect(DYE_LIST[0]).toMatchObject({ id: 'natural', cost: 0 });
     expect(ACCESSORY_LIST[0]).toMatchObject({ id: 'none', cost: 0 });
-    expect(DYE_LIST).toHaveLength(10);
+    expect(DYE_LIST).toHaveLength(12);
     expect(ACCESSORY_LIST).toHaveLength(10);
     for (const a of ACCESSORY_LIST) {
       expect(a.icon).toBeTruthy();

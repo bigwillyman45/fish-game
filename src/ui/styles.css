@@ -913,6 +913,12 @@ body {
 .tabs-5 { grid-template-columns: 1.2fr .8fr 1fr .9fr 1.1fr; gap: 2px; }
 .tabs-5 .tab-btn { font-size: 12px; padding: 10px 1px; }
 .visitor-card { background: linear-gradient(120deg, #16465a, #243867); }
+.museum-gallery { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; max-height:290px; overflow:auto; }
+.museum-gallery button { cursor:pointer; color:#fff3cb; border:1px solid #50779a; border-radius:44px 44px 8px 8px; background:radial-gradient(ellipse at center,#34567b,#101831); padding:6px; }
+.museum-gallery img { display:block; width:100%; max-height:80px; object-fit:contain; }
+.museum-gallery span { display:block; border-top:4px double #e1be80; background:#20223f; padding:5px 1px; font-size:12px; overflow-wrap:anywhere; }
+.museum-gallery button[aria-pressed=true] { border-color:#ffdc85; box-shadow:inset 0 0 20px #ffcf6355; }
+.hatchery-card select { width:100%; min-height:44px; margin:4px 0; border-radius:9px; color:white; background:#202445; }
 .hatchery-card { background: linear-gradient(120deg, #263763, #473669); }
 .egg-progress { display: block; width: 100%; height: 10px; margin: 8px 0; accent-color: #ffcf84; }
 .morph-list { max-height: 42vh; overflow-y: auto; padding: 4px; }

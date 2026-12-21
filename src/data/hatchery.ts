@@ -1,5 +1,5 @@
 import type { FishInstance, SaveState } from '../types';
-import { getBondTier, getTankCapacity, SPECIES, SPECIES_MAP } from './catalog';
+import { getBondTier, getTankCapacity, PRISM_PAIRS, SPECIES, SPECIES_MAP } from './catalog';
 import { hashString, RARE_MAP } from './fishing';
 import { getAllTankFish } from './tanks';
 
@@ -49,6 +49,7 @@ export const BREED_FOOD_COST = 2;
 export interface Egg {
   parentA: string;
   parentB: string;
+  parentNames?: [string, string];
   startedAt: number;
   readyAt: number;
   babySpeciesId: string;
@@ -76,15 +77,29 @@ export function breedingDuration(save: SaveState) {
     );
   return BREED_DURATION_MS * (hasCarousel ? .75 : 1);
 }
+export function breedingOdds(a: FishInstance, b: FishInstance) {
+  const pair = PRISM_PAIRS.find(([x, y]) =>
+    (x === a.speciesId && y === b.speciesId) || (y === a.speciesId && x === b.speciesId));
+  const species: Record<string, number> = {};
+  if (pair) {
+    species[a.speciesId] = 0;
+    species[pair[2]] = 20;
+  }
+  for (const parent of [a, b]) species[parent.speciesId] = (species[parent.speciesId] ?? 0) + (pair ? 40 : 50);
+  const weights = MORPH_LIST.map(m => m.weight + (m.id === 'normal' ? 0 :
+    4 * Number(a.morph === m.id) + 4 * Number(b.morph === m.id)));
+  return { species, weights, total: weights.reduce((sum, w) => sum + w, 0) };
+}
+
 export function rollEgg(a: FishInstance, b: FishInstance, now: number, duration: number, rng = Math.random): Egg {
-  let babySpeciesId = rng() < .5 ? a.speciesId : b.speciesId;
+  const { species, weights, total } = breedingOdds(a, b);
+  let roll = rng() * 100;
+  let babySpeciesId = Object.keys(species).find(id => (roll -= species[id]) < 0) ?? b.speciesId;
   if (!isBreedableSpecies(babySpeciesId)) {
     const alt = babySpeciesId === a.speciesId ? b.speciesId : a.speciesId;
     babySpeciesId = isBreedableSpecies(alt) ? alt : 'tangerine_clown';
   }
-  const weights = MORPH_LIST.map(m => m.weight + (m.id === 'normal' ? 0 :
-    4 * Number(a.morph === m.id) + 4 * Number(b.morph === m.id)));
-  let ticket = rng() * weights.reduce((sum, w) => sum + w, 0);
+  let ticket = rng() * total;
   const babyMorph = MORPH_LIST.find((_, i) => (ticket -= weights[i]) < 0)?.id ?? 'prismatic';
   const size = (a.sizeFactor + b.sizeFactor) / 2 - .1 + rng() * .22;
   return { parentA: a.uid, parentB: b.uid, startedAt: now, readyAt: now + duration,
@@ -93,11 +108,13 @@ export function rollEgg(a: FishInstance, b: FishInstance, now: number, duration:
 export function hasRoom(save: SaveState) {
   return save.tankFish.length < getTankCapacity(save.upgrades.capacity);
 }
-export function startBreeding(save: SaveState, now: number, rng = Math.random) {
+export function startBreeding(save: SaveState, now: number, rng = Math.random, pair?: [string, string]) {
   if (save.breeding || !hasRoom(save) || save.food < BREED_FOOD_COST) return false;
-  const [a,b] = eligibleParents(save, now);
-  if (!b) return false;
+  const candidates = eligibleParents(save, now);
+  const [a,b] = pair ? pair.map(uid => candidates.find(f => f.uid === uid)) : candidates;
+  if (!a || !b || a === b) return false;
   save.breeding = rollEgg(a, b, now, breedingDuration(save), rng);
+  save.breeding.parentNames = [a.nickname || SPECIES_MAP[a.speciesId].name, b.nickname || SPECIES_MAP[b.speciesId].name];
   save.food -= BREED_FOOD_COST;
   a.lastBredAt = b.lastBredAt = now;
   return true;
@@ -108,6 +125,11 @@ export function hatchEgg(save: SaveState, now: number, create: (id: string, size
   const babySpeciesId = isBreedableSpecies(egg.babySpeciesId) ? egg.babySpeciesId : 'tangerine_clown';
   const baby = create(babySpeciesId, egg.babySize);
   baby.morph = egg.babyMorph;
+  const label = (uid: string) => {
+    const fish = getAllTankFish(save).find(f => f.uid === uid);
+    return fish ? fish.nickname || SPECIES_MAP[fish.speciesId].name : 'Unknown parent';
+  };
+  baby.parents = egg.parentNames ?? [label(egg.parentA), label(egg.parentB)];
   baby.hunger = 80;
   baby.xp = 0;
   save.tankFish.push(baby);

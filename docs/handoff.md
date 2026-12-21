@@ -41,7 +41,7 @@ npm run preview                # http://127.0.0.1:4173/, serves dist/ + service 
 The current code includes Drops 0-6 plus the Angler progression baseline. See [docs/roadmap.md](roadmap.md) and the specs in `docs/` for the full designs.
 
 - **Angler progression:** skill ranks and training, zone unlocks, lures, bobbers, zone mastery, daily quest, weekly Pearl Derby, achievements/titles, Tackle Bench crafting, Harbor Orders, and the Endless Deep Dive.
-- **Zones and dives:** six zones through Thermal Caldera, named rares, leviathan bosses, dive pools, junk items, hazards, and Endless mode.
+- **Zones and dives:** seven zones through Sunken Astral Reef, named rares, leviathan bosses, dive pools, junk items, hazards, and Endless mode.
 - **Aquarium:** bonding (every eaten flake advances bond XP regardless of hunger), feeding/foraging, naming, dyes/accessories, selling/donating with confirmations, breeding/morphs, visitors, mastery stars, Whopper records, Museum, multiple tank wings, decor placement, companions, Photo Studio, and fish personalities.
 - **Living Ocean:** moon phases, rotating weekly Tide Festivals with a token stall, hourly weather, and charted expeditions for idle fish.
 - **PWA:** offline-capable production build with a network-first navigation service worker and cache-first hashed assets.
@@ -70,7 +70,9 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 
 ## Possible next steps
 
-- Drop 7 slice shipped: procedural ocean ambience + Music Shell jukebox (`src/soundscape.ts`, `src/audio.ts`) and weekly Endless mutators with per-mutator personal bests (`src/data/mutators.ts`). Still planned from Drop 7: Starlight Abyss zone, selective genetics/hybrids, Museum gallery ([docs/roadmap.md](roadmap.md)).
+- Drop 7 includes procedural ocean ambience + Music Shell jukebox (`src/soundscape.ts`, `src/audio.ts`) and weekly Endless mutators with per-mutator personal bests (`src/data/mutators.ts`). Sunken Astral Reef unlocks at 450 skill, 24 species and 7,500 pearls. Level 60 adds Celestial training and a 600 m line. The Sidereal Choir alternates lunge and pulse cues on Tug.
+- Hatchery previews use the egg roll weights. Three Prism pairs have a 20% hybrid chance. Family records store the two names at breeding time. The Museum displays donations and held trophies, with exclusive rewards at 5,000, 7,500 and 10,000 fame.
+- Next check: playtest the new boss, parent selectors and gallery on a narrow touch screen. See [roadmap](roadmap.md).
 - Resolved: O-5 (Endless never uses Derby casts; Endless updraft is speed-only) and O-8 (open sheets key a coarse pearl-affordability tier, not raw pearls).
 - Cursed pools now require room for their hazards below the grace area and within line reach. The starter 14 m line rolls other pools. Hazards spawn on separate sides when both fit.
 - The Derby card shows final standings after completion. Endless hauls explain scoring and show mutator records.

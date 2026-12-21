@@ -448,7 +448,7 @@ export function applyFishAccessory(save: SaveState, uid: string, id: AccessoryId
 /** Buy a dye (account-wide). Also equips it on `fish` when given. Returns the dye name, or null if not purchasable. */
 export function purchaseDye(save: SaveState, id: DyeId, fish?: FishInstance | null): string | null {
   const def = DYE_MAP[id];
-  if (!def || save.ownedDyes.includes(id) || save.pearls < def.cost) return null;
+  if (!def || def.museumOnly || save.ownedDyes.includes(id) || save.pearls < def.cost) return null;
   save.pearls -= def.cost;
   save.ownedDyes.push(id);
   if (fish) {
@@ -594,6 +594,9 @@ export function donateFishToMuseum(save: SaveState, uid: string): DonateResult |
 export function claimMuseumMilestone(save: SaveState, index: number): MuseumMilestone | null {
   if (!canClaimMuseumMilestone(save, index)) return null;
   const m = MUSEUM_MILESTONES[index];
+  const dye = index === 5 ? 'opal' : index === 7 ? 'eclipse' : null;
+  if (dye && !save.ownedDyes.includes(dye)) save.ownedDyes.push(dye);
+  if (index === 6 && !save.ownedDecor.includes('curator_lantern')) save.ownedDecor.push('curator_lantern');
   save.museumClaimed.push(index);
   save.museumClaimed.sort((a, b) => a - b);
   if (m.pearls) {

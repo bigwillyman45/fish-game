@@ -256,7 +256,7 @@ export function claimExpedition(
   let unlockedDyeId: DyeId | undefined;
   if (rng() < route.dyeChance + (affinity ? 0.2 : 0)) {
     if (!Array.isArray(save.ownedDyes)) save.ownedDyes = ['natural'];
-    const candidates = DYE_LIST.filter((d) => d.id !== 'natural' && !save.ownedDyes.includes(d.id));
+    const candidates = DYE_LIST.filter((d) => !d.museumOnly && d.id !== 'natural' && !save.ownedDyes.includes(d.id));
     if (candidates.length > 0) {
       const pick = candidates[Math.max(0, Math.min(candidates.length - 1, Math.floor(rng() * candidates.length)))];
       save.ownedDyes.push(pick.id);

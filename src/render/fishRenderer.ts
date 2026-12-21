@@ -115,6 +115,43 @@ export function drawFish(
     case 'dragon':
       drawSeaDragon(ctx, species, r, phase);
       break;
+    case 'whale': {
+      ctx.save();
+      ctx.scale(r, r);
+      ctx.fillStyle = species.finColor;
+      ctx.beginPath();
+      const tail = wag * 0.45;
+      ctx.moveTo(-0.7, 0);
+      ctx.quadraticCurveTo(-1.25, tail - 0.55, -1.62, tail - 0.42);
+      ctx.lineTo(-1.31, tail);
+      ctx.lineTo(-1.62, tail + 0.42);
+      ctx.quadraticCurveTo(-1.22, tail + 0.55, -0.7, 0);
+      ctx.fill();
+      ctx.fillStyle = species.bodyColor;
+      ctx.beginPath();
+      ctx.moveTo(-1.25, tail);
+      ctx.bezierCurveTo(-0.45, -0.52, 1.15, -1.16, 1.15, 0);
+      ctx.bezierCurveTo(1.15, 0.95, -0.3, 0.6, -1.25, tail);
+      ctx.fill();
+      ctx.fillStyle = species.bellyColor;
+      ctx.beginPath();
+      ctx.moveTo(-0.65, 0.22);
+      ctx.quadraticCurveTo(0.55, 0.91, 1.12, 0.13);
+      ctx.quadraticCurveTo(0.56, 0.42, -0.65, 0.22);
+      ctx.fill();
+      ctx.fillStyle = species.finColor;
+      ctx.beginPath();
+      ctx.ellipse(-0.08, 0.35, 0.49, 0.13, -0.62 + finFlutter * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 6; i++) {
+        ctx.fillStyle = i === 5 ? species.eyeColor : species.patternColor;
+        ctx.beginPath();
+        ctx.arc(i === 5 ? 0.72 : i * 0.19 - 0.53, i === 5 ? 0 : -0.14 - i * 0.06, i === 5 ? 0.075 : 0.035, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      break;
+    }
     case 'sleek':
       drawSleekFish(ctx, species, r, wag, finFlutter);
       break;

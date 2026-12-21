@@ -1,6 +1,6 @@
 import { getMasteryStars, isWhopper, morphCount } from './hatchery';
 import { SPECIES, ZONES, getZoneSpecies } from './catalog';
-import { JUNK_ITEMS, MAX_ANGLER_SKILL } from './fishing';
+import { JUNK_ITEMS } from './fishing';
 import { COMPANIONS } from './companions';
 import { TANKS } from './tanks';
 import { FESTIVAL_SPECIES, WEATHERS } from './ocean';
@@ -86,11 +86,11 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   {
     id: 'old_salt',
     name: 'Old Salt',
-    description: `Reach Angler Skill ${MAX_ANGLER_SKILL}.`,
+    description: `Reach Angler Skill 450.`,
     rewardText: '+300 pearls · Title: Old Salt',
     pearls: 300,
     title: 'Old Salt',
-    check: (save) => save.anglerSkill >= MAX_ANGLER_SKILL
+    check: (save) => save.anglerSkill >= 450
   },
   zoneAchievement('shallow', 'zone_shallow', 'Shallow Reef Scholar', 40),
   zoneAchievement('kelp', 'zone_kelp', 'Kelp Forest Scholar', 80),

@@ -361,7 +361,7 @@ describe('getNotificationSummary', () => {
     s.museumClaimed = [0];
     expect(getNotificationSummary(s).museumCount).toBe(1);
 
-    s.museumFame = 5000;
+    s.museumFame = 4999;
     expect(getNotificationSummary(s).museumCount).toBe(4);
 
     s.museumClaimed = [0, 1, 2, 3, 4];

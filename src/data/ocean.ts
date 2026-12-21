@@ -692,7 +692,10 @@ export const MUSEUM_MILESTONES: MuseumMilestone[] = [
   { index: 1, fame: 400, rewardText: 'Permanent +3% tank pearls', tankPearlPct: 3 },
   { index: 2, fame: 900, rewardText: 'Permanent +5% dive pearls', divePearlPct: 5 },
   { index: 3, fame: 1800, rewardText: '+100 pearls and the Harbor Curator title', pearls: 100 },
-  { index: 4, fame: 3200, rewardText: 'Permanent +1 luck level in every dive', luckLevels: 1 }
+  { index: 4, fame: 3200, rewardText: 'Permanent +1 luck level in every dive', luckLevels: 1 },
+  { index: 5, fame: 5000, rewardText: 'Curator Opal dye' },
+  { index: 6, fame: 7500, rewardText: 'Curator Lantern decor (+16% pearls)' },
+  { index: 7, fame: 10000, rewardText: 'Curator Eclipse dye and 1,000 pearls', pearls: 1000 }
 ];
 
 /** Pearls paid for donating a fish (60% of sell value). */

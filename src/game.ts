@@ -410,8 +410,8 @@ export class TideglassGame {
       onEnterDerby: () => this.enterDerby(),
       onClaimDerby: () => this.claimDerby(),
       onEquipTitle: (id) => this.equipTitle(id),
-      onStartBreeding: () => {
-        if (!startBreeding(this.save, Date.now())) return;
+      onStartBreeding: (pair) => {
+        if (!startBreeding(this.save, Date.now(), Math.random, pair)) return;
         audio.playBubble(1.2);
         this.queueToast('An egg appeared in the hatchery!');
         this.dirtySave = true;
@@ -1177,6 +1177,7 @@ export class TideglassGame {
     const def = DECOR_MAP[id];
     if (!def) return;
     if (!this.save.ownedDecor.includes(id)) {
+      if (id === 'curator_lantern') return;
       if (this.save.level < def.requiredLevel) return;
       if (this.save.pearls < def.cost) return;
       this.save.pearls -= def.cost;

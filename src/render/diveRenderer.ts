@@ -44,6 +44,7 @@ import type {
 } from '../types';
 import {
   BOSS_ROUNDS,
+  isStarPulse,
   BOSS_TELEGRAPH_SEC,
   awakenBoss,
   createBossState,
@@ -1497,7 +1498,7 @@ export class DiveScene {
     let targetOffset = this.phase === 'descending' ? 250 : 160;
     if (boss.phase === 'telegraph') {
       const progress = 1 - Math.max(0, boss.timer) / BOSS_TELEGRAPH_SEC;
-      targetOffset = 150 - progress * 95;
+      targetOffset = isStarPulse(this.zoneId, boss.round) ? 175 : 150 - progress * 95;
     } else if (boss.phase === 'subdued') {
       targetOffset = 82;
     } else if (boss.phase === 'escaped') {
@@ -1517,7 +1518,9 @@ export class DiveScene {
       this.addShake(0.22, 2.4);
       this.flashAlpha = Math.max(this.flashAlpha, 0.18);
       audio.playReelFlip();
-      this.spawnText(this.hookX, this.hookY - 26, 'LEVIATHAN LUNGES - TUG!', '#ff8fa6');
+      const pulse = isStarPulse(this.zoneId, boss.round);
+      this.spawnText(this.hookX, this.hookY - 26, pulse ? 'STAR PULSE - TUG!' : 'LEVIATHAN LUNGES - TUG!',
+        pulse ? '#b5ecff' : '#ff8fa6');
       return;
     }
     const round = Math.min(BOSS_ROUNDS, boss.round);
@@ -2310,6 +2313,15 @@ export class DiveScene {
     if (telegraph) {
       const left = Math.max(0, boss.timer) / BOSS_TELEGRAPH_SEC;
       const pulse = 1 + Math.sin(this.time * 18) * 0.05;
+      const isPulse = isStarPulse(this.zoneId, boss.round);
+      const warning = isPulse ? 'STAR PULSE - TUG!' : 'LEVIATHAN LUNGES - TUG!';
+      if (isPulse) {
+        ctx.strokeStyle = '#b5ecff';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(this.hookX, this.hookY - this.cameraY, 18 + left * w * 0.55, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       // Red edge vignette
       const vg = ctx.createRadialGradient(w * 0.5, this.height * 0.5, Math.min(w, this.height) * 0.3, w * 0.5, this.height * 0.5, Math.max(w, this.height) * 0.7);
       vg.addColorStop(0, 'rgba(255, 60, 90, 0)');
@@ -2321,9 +2333,9 @@ export class DiveScene {
       ctx.font = `800 ${Math.max(18, Math.min(30, w * 0.07))}px Fredoka, Nunito, sans-serif`;
       ctx.lineWidth = 6;
       ctx.strokeStyle = 'rgba(40, 6, 20, 0.9)';
-      ctx.strokeText('LEVIATHAN LUNGES - TUG!', 0, 0);
+      ctx.strokeText(warning, 0, 0);
       ctx.fillStyle = '#ffb3c1';
-      ctx.fillText('LEVIATHAN LUNGES - TUG!', 0, 0);
+      ctx.fillText(warning, 0, 0);
       // Time bar
       const bw = Math.min(240, w * 0.6);
       ctx.fillStyle = 'rgba(20, 6, 14, 0.7)';
