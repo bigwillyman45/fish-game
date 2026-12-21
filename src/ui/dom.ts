@@ -385,6 +385,7 @@ export class GameUI {
       const text = hud.blessedDive ? `${phaseText} ✨` : phaseText;
       if (this.phaseEl.textContent !== text) this.phaseEl.textContent = text;
       this.phaseEl.parentElement?.classList.toggle('blessed', hud.blessedDive);
+      this.phaseEl.classList.toggle('cast-aiming', hud.divePhase === 'casting');
     }
     if (this.divePearlEl) this.divePearlEl.textContent = `${hud.divePearls}`;
     if (this.diveCatchEl) this.diveCatchEl.textContent = `${hud.diveCatches}/${hud.diveHookCapacity}`;
@@ -2173,9 +2174,7 @@ export class GameUI {
       tankBtn.addEventListener('click', () => this.actions.onOpenSheet(null));
       actions.appendChild(tankBtn);
       actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-gold', result.endless === true));
-      body.appendChild(actions);
-
-      panel.appendChild(body);
+      panel.append(body, actions);
       return;
     }
 
@@ -2260,9 +2259,7 @@ export class GameUI {
     tankBtn.addEventListener('click', () => this.actions.onOpenSheet(null));
     actions.appendChild(tankBtn);
     actions.appendChild(this.makeCastAgainButton(save, result.zoneId, 'btn-primary', result.endless === true));
-    body.appendChild(actions);
-
-    panel.appendChild(body);
+    panel.append(body, actions);
   }
 
   private section(body: HTMLElement, title: string): void {

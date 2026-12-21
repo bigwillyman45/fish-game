@@ -86,7 +86,8 @@ export function openHarbour(save: SaveState, changed: () => void) {
     } else if (current === 2) {
       renderCompetitions(body,save,changed);
     } else {
-      panel('Celestial legacy',state.displayed < 0 ? 'Reach 525 skill to earn a crest. Your crest appears on the sand. Only challenge counters reset. Switch tracks without losing progress.' :
+      panel('Celestial legacy',save.anglerSkill < 525 ? 'Reach 525 skill to earn a crest.' :
+        state.displayed < 0 ? 'Choose a challenge to earn your first crest. It appears on the sand. Switch tracks without losing progress.' :
         'Displayed crest · ' + tracks[state.displayed] + ' · ' + relics[state.displayed] + ' ×' + state.legacy[state.displayed].wins);
       tracks.forEach((name,i) => {
         const item = state.legacy[i];

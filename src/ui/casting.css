@@ -16,7 +16,7 @@
   align-items: flex-start;
   gap: 7px;
   pointer-events: auto;
-  max-width: 118px;
+  max-width: 132px;
 }
 
 .aux-toolbar[hidden],
@@ -695,7 +695,7 @@
 @media (max-width: 340px) {
   .aux-toolbar {
     left: 8px;
-    max-width: 102px;
+    max-width: 124px;
   }
   .aux-btn {
     padding: 6px 9px;

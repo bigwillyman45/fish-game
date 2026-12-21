@@ -738,6 +738,8 @@ body {
 }
 
 .haul-actions {
+  flex: none;
+  padding: 0 16px calc(12px + var(--safe-bottom));
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
@@ -1910,7 +1912,17 @@ div.swatch-face { cursor: default; }
   border: 1px solid rgba(196, 245, 255, 0.3);
 }
 .sheet-backdrop.haul { z-index: 35; }
-.toast { top: calc(106px + var(--safe-top)); max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
+.toast {
+  top: calc(106px + var(--safe-top));
+  width: max-content;
+  max-width: calc(100% - 24px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  border-radius: 18px;
+}
+.device-frame:has(.aux-sheet) .toast { visibility: hidden; }
+.dive-hud:has(.cast-aiming) .dive-hint-coach { display: none; }
 
 /* ---- Tabs & sub-pills ---- */
 .tabs-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }

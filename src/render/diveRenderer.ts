@@ -2697,11 +2697,13 @@ export class DiveScene {
     const laneText = preview.lane === 'left' ? 'LEFT LANE' : preview.lane === 'right' ? 'RIGHT LANE' : 'CENTER';
     const markerLabel = `${laneText} · ${preview.entryDepthMeters.toFixed(1)}m start`;
     const labelY = Math.max(54, landingY - 16);
+    const margin = ctx.measureText(markerLabel).width / 2 + 8;
+    const labelX = Math.max(margin, Math.min(this.width - margin, preview.landingX));
     ctx.lineWidth = 3.4;
     ctx.strokeStyle = 'rgba(6, 20, 36, 0.86)';
-    ctx.strokeText(markerLabel, preview.landingX, labelY);
+    ctx.strokeText(markerLabel, labelX, labelY);
     ctx.fillStyle = accent;
-    ctx.fillText(markerLabel, preview.landingX, labelY);
+    ctx.fillText(markerLabel, labelX, labelY);
 
     // Visible power meter (moves with charge; glows at full charge).
     const meterW = Math.min(236, w - 64);
