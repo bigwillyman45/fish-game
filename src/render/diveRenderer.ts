@@ -1608,11 +1608,13 @@ export class DiveScene {
       }
 
       f.x += f.vx * dt;
-      if (f.x < 34) {
-        f.x = 34;
+      const margin = f.species.shape === 'whale'
+        ? Math.min(this.width / 2, f.species.baseSize * f.sizeFactor * 1.7) : 34;
+      if (f.x < margin) {
+        f.x = margin;
         f.vx = Math.abs(f.vx);
-      } else if (f.x > this.width - 34) {
-        f.x = this.width - 34;
+      } else if (f.x > this.width - margin) {
+        f.x = this.width - margin;
         f.vx = -Math.abs(f.vx);
       }
       f.facing = f.vx >= 0 ? 1 : -1;

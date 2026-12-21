@@ -1350,11 +1350,19 @@ export const PRISM_PAIRS = [
   ['prism_betta', 'sunspot_koi', 'prism_aurora', 'Aurora Prism', '#b48aff']
 ] as const;
 
-export const PRISM_SPECIES: FishSpecies[] = PRISM_PAIRS.map(([a, , id, name, bodyColor]) => ({
-  ...SPECIES.find(sp => sp.id === a)!, id, name, bodyColor, rarity: 'rare', pattern: 'biolum',
-  finColor: '#89ffe3', patternColor: '#fff2b4', glowColor: bodyColor,
-  note: 'A Prism hybrid born in the Hatchery.'
-}));
+export const PRISM_SPECIES: FishSpecies[] = PRISM_PAIRS.map(([a, b, id, name, bodyColor]) => {
+  const first = SPECIES.find(sp => sp.id === a)!;
+  const second = SPECIES.find(sp => sp.id === b)!;
+  return {
+    ...first, id, name, bodyColor, rarity: 'rare', pattern: 'biolum',
+    pearlRate: Math.max(first.pearlRate, second.pearlRate),
+    sellValue: Math.max(first.sellValue, second.sellValue),
+    xpValue: Math.max(first.xpValue, second.xpValue),
+    fleeStrength: (first.fleeStrength + second.fleeStrength) / 2,
+    finColor: '#89ffe3', patternColor: '#fff2b4', glowColor: bodyColor,
+    note: 'A Prism hybrid born in the Hatchery.'
+  };
+});
 
 export const SPECIES_MAP: Record<string, FishSpecies> = Object.fromEntries(
   [...SPECIES, ...RARE_SPECIES, ...FESTIVAL_SPECIES, ...PRISM_SPECIES].map((s) => [s.id, s])

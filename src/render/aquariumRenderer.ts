@@ -1005,6 +1005,8 @@ export class AquariumScene {
       return ux * ux + uy * uy <= 1;
     };
     switch (sp.shape) {
+      case 'whale':
+        return inEllipse(0, 0, 1.2 * r, 0.7 * r) || inEllipse(-1.32 * r * f.facing, 0, 0.46 * r, 0.66 * r);
       case 'eel':
       case 'dragon':
         // Elongated horizontal ribbon / leafy dragon.
@@ -1043,6 +1045,8 @@ export class AquariumScene {
   /** Horizontal swim margin from tank edges, shaped to the fish silhouette. */
   private swimHalfWidth(sp: FishSpecies, r: number): number {
     switch (sp.shape) {
+      case 'whale':
+        return Math.min(this.width / 2, r * 1.7);
       case 'eel':
         return Math.max(42, r * 1.2);
       case 'dragon':
@@ -1069,6 +1073,8 @@ export class AquariumScene {
   /** Minimum distance above the sandbed so trailing tails/tentacles never sink into sand. */
   private swimBottomPad(sp: FishSpecies, r: number): number {
     switch (sp.shape) {
+      case 'whale':
+        return r * 0.85;
       case 'jellyfish':
         return Math.max(30, r * 1.16);
       case 'eel':
@@ -1091,6 +1097,8 @@ export class AquariumScene {
   /** Extra headroom below the HUD surface for tall shapes. */
   private swimTopPad(sp: FishSpecies, r: number): number {
     switch (sp.shape) {
+      case 'whale':
+        return r * 0.8;
       case 'jellyfish':
         return r * 0.72;
       case 'lionfish':

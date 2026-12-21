@@ -119,20 +119,7 @@ export function drawFish(
       ctx.save();
       ctx.scale(r, r);
       ctx.fillStyle = species.finColor;
-      ctx.beginPath();
-      const tail = wag * 0.45;
-      ctx.moveTo(-0.7, 0);
-      ctx.quadraticCurveTo(-1.25, tail - 0.55, -1.62, tail - 0.42);
-      ctx.lineTo(-1.31, tail);
-      ctx.lineTo(-1.62, tail + 0.42);
-      ctx.quadraticCurveTo(-1.22, tail + 0.55, -0.7, 0);
-      ctx.fill();
-      ctx.fillStyle = species.bodyColor;
-      ctx.beginPath();
-      ctx.moveTo(-1.25, tail);
-      ctx.bezierCurveTo(-0.45, -0.52, 1.15, -1.16, 1.15, 0);
-      ctx.bezierCurveTo(1.15, 0.95, -0.3, 0.6, -1.25, tail);
-      ctx.fill();
+      drawWhaleBody(ctx, species, wag, false);
       ctx.fillStyle = species.bellyColor;
       ctx.beginPath();
       ctx.moveTo(-0.65, 0.22);
@@ -251,6 +238,23 @@ export function drawFish(
   }
 }
 
+function drawWhaleBody(ctx: CanvasRenderingContext2D, species: FishSpecies, wag: number, silhouette: boolean): void {
+  ctx.beginPath();
+  const tail = wag * 0.45;
+  ctx.moveTo(-0.7, 0);
+  ctx.quadraticCurveTo(-1.25, tail - 0.55, -1.62, tail - 0.42);
+  ctx.lineTo(-1.31, tail);
+  ctx.lineTo(-1.62, tail + 0.42);
+  ctx.quadraticCurveTo(-1.22, tail + 0.55, -0.7, 0);
+  ctx.fill();
+  if (!silhouette) ctx.fillStyle = species.bodyColor;
+  ctx.beginPath();
+  ctx.moveTo(-1.25, tail);
+  ctx.bezierCurveTo(-0.45, -0.52, 1.15, -1.16, 1.15, 0);
+  ctx.bezierCurveTo(1.15, 0.95, -0.3, 0.6, -1.25, tail);
+  ctx.fill();
+}
+
 function drawShapePath(
   ctx: CanvasRenderingContext2D,
   s: FishSpecies,
@@ -259,6 +263,13 @@ function drawShapePath(
   finFlutter: number,
   fill: boolean
 ): void {
+  if (s.shape === 'whale') {
+    ctx.save();
+    ctx.scale(r, r);
+    drawWhaleBody(ctx, s, wag, true);
+    ctx.restore();
+    return;
+  }
   if (s.shape === 'ray') {
     ctx.beginPath();
     ctx.moveTo(r * 1.05, 0);

@@ -1,7 +1,7 @@
 import type { FishInstance, SaveState } from '../types';
 import { getBondTier, getTankCapacity, PRISM_PAIRS, SPECIES, SPECIES_MAP } from './catalog';
 import { hashString, RARE_MAP } from './fishing';
-import { getAllTankFish } from './tanks';
+import { getAllOwnedFish, getAllTankFish } from './tanks';
 
 export const MORPH_LIST = [
   { id: 'normal', name: 'Natural', weight: 62, hueShift: 0, satMult: 1, lightMult: 1, pearlBonusPct: 0 },
@@ -119,17 +119,23 @@ export function startBreeding(save: SaveState, now: number, rng = Math.random, p
   a.lastBredAt = b.lastBredAt = now;
   return true;
 }
+export function eggParentNames(save: SaveState, egg: Egg): [string, string] {
+  if (egg.parentNames) return egg.parentNames;
+  const owned = getAllOwnedFish(save);
+  const label = (uid: string) => {
+    const fish = owned.find(f => f.uid === uid);
+    return fish ? fish.nickname || SPECIES_MAP[fish.speciesId].name : 'Former resident';
+  };
+  return [label(egg.parentA), label(egg.parentB)];
+}
+
 export function hatchEgg(save: SaveState, now: number, create: (id: string, size: number) => FishInstance) {
   const egg = save.breeding;
   if (!egg || now < egg.readyAt || !hasRoom(save)) return null;
   const babySpeciesId = isBreedableSpecies(egg.babySpeciesId) ? egg.babySpeciesId : 'tangerine_clown';
   const baby = create(babySpeciesId, egg.babySize);
   baby.morph = egg.babyMorph;
-  const label = (uid: string) => {
-    const fish = getAllTankFish(save).find(f => f.uid === uid);
-    return fish ? fish.nickname || SPECIES_MAP[fish.speciesId].name : 'Unknown parent';
-  };
-  baby.parents = egg.parentNames ?? [label(egg.parentA), label(egg.parentB)];
+  baby.parents = eggParentNames(save, egg);
   baby.hunger = 80;
   baby.xp = 0;
   save.tankFish.push(baby);

@@ -59,7 +59,7 @@ import {
   groupLuresByReadiness
 } from '../gameLogic';
 import {
-  breedingOdds, breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
+  eggParentNames, breedingOdds, breedingDuration, eligibleParents, getMasteryStars, hasRoom, isVisitorRequestMet, isWhopper,
   MORPH_LIST, morphDef, visitorRequest, VISITORS, BREED_FOOD_COST
 } from '../data/hatchery';
 import {
@@ -3499,16 +3499,24 @@ export class GameUI {
       this.action(card, v.claimed ? 'Claimed today' : 'Claim Tip', () => this.actions.onClaimVisitor(),
         v.claimed || !isVisitorRequestMet(save));
     }
+    const children = getAllOwnedFish(save).filter(f => f.parents);
+    if (children.length) {
+      const tree = document.createElement('details');
+      tree.innerHTML = '<summary>Family tree</summary>';
+      for (const f of children) {
+        const row = document.createElement('div');
+        row.textContent = (f.nickname || SPECIES_MAP[f.speciesId].name) + ' ← ' + f.parents!.join(' + ');
+        tree.appendChild(row);
+      }
+      body.appendChild(tree);
+    }
     const egg = save.breeding;
     const now = Date.now();
     const full = !hasRoom(save);
     if (egg) {
-      const parent = (id: string) => {
-        const fish = getAllOwnedFish(save).find(f => f.uid === id);
-        return fish ? escapeHtml(fish.nickname || SPECIES_MAP[fish.speciesId].name) : 'Former resident';
-      };
+      const [parentA, parentB] = eggParentNames(save, egg);
       const card = this.entry(body, 'Hatchery',
-        `${parent(egg.parentA)} &amp; ${parent(egg.parentB)}<progress class="egg-progress" aria-label="Egg progress"></progress><span class="egg-time"></span>`);
+        `${escapeHtml(parentA)} &amp; ${escapeHtml(parentB)}<progress class="egg-progress" aria-label="Egg progress"></progress><span class="egg-time"></span>`);
       card.classList.add('hatchery-card');
       this.updateEggTimer(card, egg);
       this.action(card, full ? 'Tank full · make room' : 'Hatch Egg', () => this.actions.onHatchEgg(),
@@ -3560,17 +3568,6 @@ export class GameUI {
       };
       update();
       card.appendChild(preview);
-    }
-    const children = save.tankFish.filter(f => f.parents);
-    if (children.length) {
-      const tree = document.createElement('details');
-      tree.innerHTML = '<summary>Family tree</summary>';
-      for (const f of children) {
-        const row = document.createElement('div');
-        row.textContent = (f.nickname || SPECIES_MAP[f.speciesId].name) + ' ← ' + f.parents!.join(' + ');
-        tree.appendChild(row);
-      }
-      card.appendChild(tree);
     }
     const duration = breedingDuration(save) / 1000;
     const time = `${Math.floor(duration / 60)} min` + (duration % 60 ? ` ${duration % 60} s` : '');

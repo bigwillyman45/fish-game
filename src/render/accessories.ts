@@ -22,6 +22,8 @@ function getAnchor(s: FishSpecies, r: number): HeadAnchor {
     eyeR: r * er
   });
   switch (s.shape) {
+    case 'whale':
+      return { cx: 0.46 * r, cy: 0, rx: 0.69 * r, ry: 0.6 * r, eyeX: 0.72 * r, eyeY: 0, eyeR: 0.12 * r };
     case 'sleek':
       return body(r * 1.14, r * 0.52, 0.54, 0.16, 0.18);
     case 'angel':
