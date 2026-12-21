@@ -271,6 +271,47 @@ describe('Hazard fairness pass', () => {
     expect((tally['Shocked by an Electric Eel!'] ?? 0) + (tally['Snapped by a Barracuda!'] ?? 0)).toBeLessThan(45);
   });
 
+  it('keeps cursed encounters near their pool, clear of the hook and within reach', () => {
+    const spy = vi.spyOn(Math, 'random');
+    let triggered = 0;
+    let starterPools = 0;
+    for (const level of [0, 1, 2]) {
+      const save = freshSave();
+      save.upgrades.line = level;
+      for (let seed = 0; seed < 100; seed++) {
+        spy.mockImplementation(mulberry32(9200 + seed));
+        const scene = new DiveScene(() => undefined);
+        scene.resize(320, 700);
+        scene.start('shallow', save, { ...DEFAULT_DIVE_MODIFIERS, poolBonus: 2 });
+        type Pool = { kind: string; x: number; y: number };
+        const dive = scene as unknown as SceneInternals & {
+          pools: Pool[];
+          maxLinePx: number;
+          consumePool(pool: Pool): void;
+        };
+        if (!level) starterPools += dive.pools.length;
+        for (const pool of dive.pools.filter(p => p.kind === 'cursed_pool')) {
+          expect(level).toBeGreaterThan(0);
+          dive.hookX = pool.x;
+          dive.hookY = pool.y;
+          const before = dive.hazards.length;
+          dive.consumePool(pool);
+          const spawned = dive.hazards.slice(before);
+          expect(spawned.length).toBeGreaterThan(0);
+          for (const h of spawned) {
+            expect(h.y).toBeGreaterThanOrEqual((HAZARD_GRACE_METERS + 1) * 32);
+            expect(h.y).toBeLessThanOrEqual(dive.maxLinePx);
+            expect(Math.abs(h.y - pool.y)).toBeLessThanOrEqual(60);
+            expect(Math.abs(h.x - pool.x)).toBeGreaterThanOrEqual(90);
+          }
+          triggered++;
+        }
+      }
+    }
+    expect(starterPools).toBeGreaterThan(0);
+    expect(triggered).toBeGreaterThan(0);
+  });
+
   it('never spawns a hazard inside the grace window, and caps moving hazards per window', () => {
     const targets: Array<{ zone: ZoneId; endless: boolean }> = [
       ...ZONES.map((z) => ({ zone: z.id, endless: false })),

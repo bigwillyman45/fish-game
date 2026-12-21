@@ -72,5 +72,7 @@ The current code includes Drops 0-6 plus the Angler progression baseline. See [d
 
 - Drop 7 slice shipped: procedural ocean ambience + Music Shell jukebox (`src/soundscape.ts`, `src/audio.ts`) and weekly Endless mutators with per-mutator personal bests (`src/data/mutators.ts`). Still planned from Drop 7: Starlight Abyss zone, selective genetics/hybrids, Museum gallery ([docs/roadmap.md](roadmap.md)).
 - Resolved: O-5 (Endless never uses Derby casts; Endless updraft is speed-only) and O-8 (open sheets key a coarse pearl-affordability tier, not raw pearls).
-- Open ideas from the latest playtest: B-4 cursed-pool hazards clamp to the 13 m grace depth on short lines (design call); the Next cast chip shows the uncapped gear line; Derby card still says "N pts to Gold" after finishing; a mutator-only record shows only as a toast.
+- Cursed pools now require room for their hazards below the grace area and within line reach. The starter 14 m line rolls other pools. Hazards spawn on separate sides when both fit.
+- The Derby card shows final standings after completion. Endless hauls explain scoring and show mutator records.
+- Open playtest item: the Next cast chip shows the uncapped gear line.
 - New contracts: hazards never spawn above `HAZARD_GRACE_METERS` (12 m) and at most one eel/barracuda per 9 m window; mutator effects apply to Endless only via `DiveModifiers.mutator`; `ambienceOn`, `musicShellTrack`, `endlessMutatorBests` are optional save fields sanitized in `migrateSave`; `oceanBreezeUntil` is clamped to now + 5 min on load; sheets must not be keyed on raw pearls (`getSheetPearlKey`).

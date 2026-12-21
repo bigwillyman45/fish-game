@@ -66,6 +66,10 @@ const SURFACE_SCREEN_Y = 178; // Sky above surface at start/end
 
 /** No hazard (generated or spawned mid-dive) may sit above this depth: roughly the first 2s of descent. */
 export const HAZARD_GRACE_METERS = 12;
+const MIN_HAZARD_Y = (HAZARD_GRACE_METERS + 1) * PX_PER_METER;
+const CURSED_HAZARD_SPREAD = 60;
+const CURSED_SIDE_GAP = 95;
+const CURSED_WALL_MARGIN = 34;
 /** At most this many moving hazards (eels/barracudas) may share any vertical window of MOVING_HAZARD_WINDOW_METERS. */
 export const MAX_MOVING_HAZARDS_PER_WINDOW = 1;
 export const MOVING_HAZARD_WINDOW_METERS = 9;
@@ -799,7 +803,7 @@ export class DiveScene {
 
   private spawnHazard(x: number, rawY: number, fromPool = false): void {
     const zone = ZONE_MAP[this.zoneId];
-    const y = Math.max(rawY, (HAZARD_GRACE_METERS + 1) * PX_PER_METER);
+    const y = Math.max(rawY, MIN_HAZARD_Y);
     let kind: DiveHazard['kind'] = 'jelly';
     if (zone.hazardType === 'eel') {
       const roll = Math.random();
@@ -894,7 +898,11 @@ export class DiveScene {
     const minY = this.maxLinePx * 0.15;
     const maxY = this.maxLinePx * 0.95;
     if (maxY - minY < 60) return;
-    const kinds = Object.keys(POOL_META) as PoolKind[];
+    // Reserve the full hazard spread before rolling so short lines still get other pools.
+    const cursedMin = Math.max(minY, MIN_HAZARD_Y + CURSED_HAZARD_SPREAD);
+    const cursedMax = Math.min(maxY, this.maxLinePx - CURSED_HAZARD_SPREAD);
+    const fitsCurse = cursedMin < cursedMax && this.width >= 2 * (CURSED_SIDE_GAP + CURSED_WALL_MARGIN);
+    const kinds = DIVE_POOL_KINDS.filter(k => k !== 'cursed_pool' || fitsCurse);
     for (let n = 0; n < count; n++) {
       let total = 0;
       for (const k of kinds) total += POOL_META[k].weight;
@@ -907,9 +915,11 @@ export class DiveScene {
           break;
         }
       }
+      const top = kind === 'cursed_pool' ? cursedMin : minY;
+      const bottom = kind === 'cursed_pool' ? cursedMax : maxY;
       for (let attempt = 0; attempt < 24; attempt++) {
         const x = 72 + Math.random() * Math.max(40, this.width - 144);
-        const y = minY + Math.random() * (maxY - minY);
+        const y = top + Math.random() * (bottom - top);
         const clearOfPools = this.pools.every((p) => Math.hypot(p.x - x, p.y - y) > 170);
         const clearOfHazards = this.hazards.every((h) => Math.hypot(h.x - x, h.y - y) > h.radius + radius + 24);
         if (!clearOfPools || !clearOfHazards) continue;
@@ -981,10 +991,17 @@ export class DiveScene {
     } else if (pool.kind === 'cursed_pool') {
       const sp = this.pickSpeciesForDepth(1, 5, ['mythic']) ?? this.pickSpeciesForDepth(1, 5, ['rare']);
       if (sp) this.spawnFishAt(sp, pool.x + side() * (80 + Math.random() * 40), pool.y + 30 + Math.random() * 40);
-      const hz = 1 + (Math.random() < 0.5 ? 1 : 0);
-      for (let i = 0; i < hz; i++) {
-        const hx = Math.min(this.width - 62, Math.max(62, pool.x + side() * (95 + Math.random() * 60)));
-        this.spawnHazard(hx, pool.y + (Math.random() - 0.5) * 120, true);
+      // Never clamp a side spawn back onto the hook near a wall.
+      const directions = [-1, 1].filter(dir => {
+        const x = pool.x + dir * CURSED_SIDE_GAP;
+        return x >= CURSED_WALL_MARGIN && x <= this.width - CURSED_WALL_MARGIN;
+      });
+      if (Math.random() < 0.5) directions.reverse();
+      const count = Math.min(directions.length, Math.random() < 0.5 ? 2 : 1);
+      for (const dir of directions.slice(0, count)) {
+        const target = pool.x + dir * (CURSED_SIDE_GAP + Math.random() * 60);
+        const hx = Math.min(this.width - CURSED_WALL_MARGIN, Math.max(CURSED_WALL_MARGIN, target));
+        this.spawnHazard(hx, pool.y + (Math.random() * 2 - 1) * CURSED_HAZARD_SPREAD, true);
       }
       this.spawnText(pool.x, pool.y - 22, 'Cursed pool! Danger and a rare fish', meta.color);
     } else if (pool.kind === 'thermal_updraft') {
